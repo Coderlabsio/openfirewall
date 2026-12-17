@@ -17,6 +17,23 @@ fn main() -> ExitCode {
     let result = match args.command {
         Command::Run => commands::run(&config_path),
         Command::Check => commands::check(&config_path),
+        Command::Routes { site } => commands::routes(&config_path, site.as_deref()),
+        Command::Test {
+            site,
+            peer,
+            headers,
+            method,
+            target,
+        } => commands::test(
+            &config_path,
+            &commands::TestRequest {
+                site,
+                peer,
+                headers,
+                method,
+                target,
+            },
+        ),
         Command::Schema { file } => commands::schema(file),
     };
     match result {

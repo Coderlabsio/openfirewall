@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -29,6 +30,28 @@ pub(crate) enum Command {
     Run,
     /// Validate the configuration and certificates, then exit (0 = valid).
     Check,
+    /// List what each site lets through, in evaluation order.
+    Routes {
+        /// Only this site.
+        #[arg(long)]
+        site: Option<String>,
+    },
+    /// Show the decision and the response for a request, without sending anything.
+    Test {
+        /// Evaluate against this site (otherwise the host picks it).
+        #[arg(long)]
+        site: Option<String>,
+        /// Address the request comes from (the TCP peer).
+        #[arg(long, default_value = "127.0.0.1")]
+        peer: IpAddr,
+        /// Request header, `Name: value`. Repeatable.
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// Request method.
+        method: String,
+        /// Path and query (`/users/1?x=y`) or absolute URL (`https://api.example.com/users/1`).
+        target: String,
+    },
     /// Print the JSON Schema of a config file.
     Schema {
         /// Which file the schema describes.
