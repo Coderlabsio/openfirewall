@@ -1,0 +1,18 @@
+version: 1
+
+listeners:
+  - name: public
+    bind: ["0.0.0.0:8443"]          # 443 in production (needs CAP_NET_BIND_SERVICE as non-root)
+    protocols: [h2, http/1.1]
+    tls: { min_version: "1.2" }
+
+# No proxy in front: the client address is the TCP peer.
+client_ip:
+  on_untrusted: use_peer_addr
+
+defaults:
+  limits:
+    header_bytes: 16KiB
+    max_connections: 1000
+
+include: ["sites/*.yml"]

@@ -1,0 +1,24 @@
+version: 1
+
+listeners:
+  - name: internal
+    bind: ["0.0.0.0:8080"]
+    tls: off                        # TLS ends at the edge proxy
+
+client_ip:
+  trusted_proxies:
+    - cidr: 172.30.0.10/32          # only the edge proxy
+  sources: [x-forwarded-for]
+  on_untrusted: reject              # anything else that reaches port 8080 gets 403
+
+upstreams:
+  todo:
+    targets:
+      - url: http://api:8000
+    timeouts: { connect: 2s, response_headers: 30s }
+
+logging:
+  format: json
+  decisions: all
+
+include: ["sites/*.yml"]

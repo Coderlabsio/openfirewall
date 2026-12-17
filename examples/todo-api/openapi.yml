@@ -1,0 +1,113 @@
+openapi: 3.1.0
+info:
+  title: Todo API
+  version: 1.0.0
+  description: >
+    Demo API used by the OpenFirewall examples. This file is the API contract:
+    every operation OpenFirewall should let through is declared here.
+servers:
+  - url: http://api.localhost:8080
+paths:
+  /health:
+    get:
+      operationId: health
+      responses:
+        "200":
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, const: ok }
+  /todos:
+    get:
+      operationId: listTodos
+      responses:
+        "200":
+          description: All todos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Todo" }
+    post:
+      operationId: createTodo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewTodo" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Todo" }
+        "422":
+          description: Invalid body.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /todos/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      operationId: getTodo
+      responses:
+        "200":
+          description: The todo.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Todo" }
+        "404":
+          description: No such todo.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      operationId: deleteTodo
+      responses:
+        "204": { description: Deleted. }
+        "404":
+          description: No such todo.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /whoami:
+    get:
+      operationId: whoami
+      description: Echoes the forwarding headers the API received, to show what OpenFirewall sets.
+      responses:
+        "200":
+          description: Request facts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: { type: [string, "null"] }
+components:
+  schemas:
+    NewTodo:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        done: { type: boolean, default: false }
+    Todo:
+      type: object
+      required: [id, title, done]
+      properties:
+        id: { type: integer, minimum: 1 }
+        title: { type: string }
+        done: { type: boolean }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }

@@ -1,0 +1,5 @@
+version: 1
+sites:
+  - name: todo-api
+    hosts: ["api.localhost"]
+    upstream: todo

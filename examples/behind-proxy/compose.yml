@@ -1,0 +1,37 @@
+# Edge proxy (nginx) → OpenFirewall → Todo API.
+# The API sits on an internal network: the only way in is through OpenFirewall.
+name: openfirewall-behind-proxy
+
+services:
+  edge:
+    image: nginx:1.27-alpine
+    ports: ["127.0.0.1:8080:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      front: { ipv4_address: 172.30.0.10 }
+    depends_on: [openfirewall]
+
+  openfirewall:
+    build: { context: ../.. }
+    image: openfirewall:local
+    volumes:
+      - ./openfirewall:/config:ro
+    networks:
+      front: { ipv4_address: 172.30.0.20 }
+      back: {}
+    depends_on: [api]
+
+  api:
+    image: python:3.13-alpine
+    command: ["python", "-u", "/app/app.py"]
+    volumes:
+      - ../todo-api:/app:ro
+    networks: [back]
+
+networks:
+  front:
+    ipam:
+      config: [{ subnet: 172.30.0.0/24 }]
+  back:
+    internal: true

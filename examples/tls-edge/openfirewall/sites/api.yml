@@ -1,0 +1,6 @@
+version: 1
+sites:
+  - name: todo-api
+    hosts: ["api.localhost"]
+    tls: { cert_file: ../certs/api.localhost.pem, key_file: ../certs/api.localhost.key }
+    upstream: http://api:8000

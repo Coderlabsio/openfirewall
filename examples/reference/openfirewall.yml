@@ -1,5 +1,5 @@
 # Example: topology C (an existing proxy terminates TLS and forwards to OpenFirewall).
-# Validate with: openfirewall check --config examples/config
+# Validate with: APP_PORT=3000 openfirewall check --config examples/reference
 version: 1
 
 listeners:

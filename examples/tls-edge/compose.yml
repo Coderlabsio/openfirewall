@@ -1,0 +1,31 @@
+# Internet → OpenFirewall (TLS, one certificate per site via SNI) → Todo API / static site.
+# Run ./gen-certs.sh first.
+name: openfirewall-tls-edge
+
+services:
+  openfirewall:
+    build: { context: ../.. }
+    image: openfirewall:local
+    ports: ["127.0.0.1:8443:8443"]
+    volumes:
+      - ./openfirewall:/config:ro
+    networks: [front, back]
+    depends_on: [api, web]
+
+  api:
+    image: python:3.13-alpine
+    command: ["python", "-u", "/app/app.py"]
+    volumes:
+      - ../todo-api:/app:ro
+    networks: [back]
+
+  web:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./web:/usr/share/nginx/html:ro
+    networks: [back]
+
+networks:
+  front: {}
+  back:
+    internal: true

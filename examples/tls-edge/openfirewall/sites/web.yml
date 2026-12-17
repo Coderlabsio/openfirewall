@@ -1,0 +1,6 @@
+version: 1
+sites:
+  - name: website
+    hosts: ["www.localhost"]
+    tls: { cert_file: ../certs/www.localhost.pem, key_file: ../certs/www.localhost.key }
+    upstream: http://web:80

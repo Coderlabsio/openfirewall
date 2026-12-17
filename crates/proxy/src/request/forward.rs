@@ -101,7 +101,7 @@ fn upstream_request(
         .path_and_query(path_and_query)
         .build()
         .ok()?;
-    // Upstreams speak HTTP/1.1 in this phase, whatever the client used.
+    // Upstream connections are HTTP/1.1, whatever version the client used.
     parts.version = Version::HTTP_11;
 
     remove_hop_by_hop(&mut parts.headers);

@@ -20,7 +20,12 @@ mod tests {
 
     #[test]
     fn skips_repeated_causes() {
-        let error = anyhow::anyhow!("disk full").context("cannot write: disk full").context("save failed");
-        assert_eq!(render(&error), "error: save failed\n  caused by: cannot write: disk full");
+        let error = anyhow::anyhow!("disk full")
+            .context("cannot write: disk full")
+            .context("save failed");
+        assert_eq!(
+            render(&error),
+            "error: save failed\n  caused by: cannot write: disk full"
+        );
     }
 }
