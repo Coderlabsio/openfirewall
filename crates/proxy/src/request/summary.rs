@@ -1,5 +1,6 @@
-use http::header::{HOST, USER_AGENT};
+use http::header::USER_AGENT;
 use http::{Method, Request, Version};
+use openfirewall_http::request_authority;
 
 /// The request facts kept for the access log after the request moves upstream.
 pub(crate) struct RequestSummary {
@@ -7,7 +8,8 @@ pub(crate) struct RequestSummary {
     pub(crate) path: String,
     pub(crate) version: Version,
     pub(crate) user_agent: Option<String>,
-    /// `:authority` / absolute-form authority, else a single `Host` header.
+    /// `:authority` / absolute-form authority, else the `Host` header. `None` if absent or
+    /// ambiguous (the policy then refuses the request).
     pub(crate) authority: Option<String>,
 }
 
@@ -22,21 +24,10 @@ impl RequestSummary {
                 .get(USER_AGENT)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned),
-            authority: authority(request),
+            authority: request_authority(request.uri(), headers)
+                .ok()
+                .flatten()
+                .map(str::to_owned),
         }
     }
-}
-
-/// RFC 9112 §3.2.2: an absolute-form target overrides `Host`. HTTP/2 always carries
-/// `:authority` in the URI. A repeated `Host` is ambiguous and yields `None`.
-fn authority<B>(request: &Request<B>) -> Option<String> {
-    if let Some(authority) = request.uri().authority() {
-        return Some(authority.as_str().to_owned());
-    }
-    let mut hosts = request.headers().get_all(HOST).iter();
-    let host = hosts.next()?;
-    if hosts.next().is_some() {
-        return None;
-    }
-    host.to_str().ok().map(str::to_owned)
 }

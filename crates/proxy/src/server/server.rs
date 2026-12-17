@@ -58,10 +58,11 @@ impl Server {
             ctx.tracker.spawn(socket.accept_loop(ctx.clone()));
         }
 
+        let watched_files = watched_files(&config, &shared.load().snapshot.files);
         Ok(Self {
             reloader: Reloader::new(config_path.to_owned(), shared, StartupSettings::of(&config)),
             local_addrs,
-            watched_files: watched_files(&config),
+            watched_files,
             tracker: ctx.tracker,
             shutdown: ctx.shutdown,
         })
@@ -141,11 +142,18 @@ async fn bind_all(listeners: &[Listener], shared: &SharedRuntime) -> Result<Vec<
     Ok(sockets)
 }
 
-fn watched_files(config: &Config) -> Vec<PathBuf> {
+/// Config files, certificates, and the specs and templates the snapshot was built from.
+fn watched_files(config: &Config, snapshot_files: &[PathBuf]) -> Vec<PathBuf> {
     let certs = config
         .sites
         .iter()
         .filter_map(|site| site.tls.as_ref())
         .flat_map(|tls| [tls.cert_file.clone(), tls.key_file.clone()]);
-    config.files.iter().cloned().chain(certs).collect()
+    config
+        .files
+        .iter()
+        .cloned()
+        .chain(certs)
+        .chain(snapshot_files.iter().cloned())
+        .collect()
 }

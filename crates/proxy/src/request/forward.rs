@@ -7,11 +7,12 @@ use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use openfirewall_config::model::HostHeader;
 use openfirewall_config::values::TargetUrl;
-use openfirewall_core::Reason;
+use openfirewall_core::{Decision, Reason};
 use openfirewall_http::{ForwardingHeaders, Proto, remove_hop_by_hop};
 use openfirewall_policy::{ClientOrigin, CompiledUpstream};
 
 use super::ConnInfo;
+use super::deny::{DenyContext, deny_response};
 use super::outcome::{Outcome, UpstreamTrace};
 use crate::Runtime;
 use crate::upstream::HttpClient;
@@ -19,24 +20,26 @@ use crate::upstream::HttpClient;
 /// Authority sent to unix socket targets, which have no host of their own.
 const UNIX_AUTHORITY: &str = "localhost";
 
-/// Everything known about an admitted request.
+/// Everything known about a request that goes upstream.
 pub(crate) struct ForwardContext<'a> {
     pub(crate) runtime: &'a Runtime,
     pub(crate) site: usize,
+    /// Allow, or would-deny in monitor mode.
+    pub(crate) decision: Decision,
     pub(crate) client: ClientOrigin,
     pub(crate) conn: &'a ConnInfo,
     pub(crate) request_id: &'a str,
     pub(crate) authority: &'a str,
 }
 
-/// Sends an admitted request to the site's upstream and streams the response back.
+/// Sends a request to the site's upstream and streams the response back.
 pub(crate) async fn forward<'a>(request: Request<Incoming>, ctx: &ForwardContext<'a>) -> Outcome<'a> {
     let Some((upstream, target, client)) = select_target(ctx) else {
-        return Outcome::upstream_failed(Reason::UpstreamUnavailable, None);
+        return failed(ctx, Reason::UpstreamUnavailable, None);
     };
     let proto = proto(&request, ctx);
     let Some(request) = upstream_request(request, ctx, upstream, target, proto) else {
-        return Outcome::upstream_failed(Reason::UpstreamUnavailable, None);
+        return failed(ctx, Reason::UpstreamUnavailable, None);
     };
     let started = Instant::now();
     let result =
@@ -50,14 +53,24 @@ pub(crate) async fn forward<'a>(request: Request<Incoming>, ctx: &ForwardContext
         Ok(Ok(response)) => {
             let (mut parts, body) = response.into_parts();
             remove_hop_by_hop(&mut parts.headers);
-            Outcome::forwarded(Response::from_parts(parts, body.boxed()), trace)
+            Outcome::forwarded(Response::from_parts(parts, body.boxed()), ctx.decision, trace)
         }
         Ok(Err(error)) => {
             tracing::debug!(request_id = ctx.request_id, error = %error, "upstream request failed");
-            Outcome::upstream_failed(Reason::UpstreamUnavailable, Some(trace))
+            failed(ctx, Reason::UpstreamUnavailable, Some(trace))
         }
-        Err(_) => Outcome::upstream_failed(Reason::UpstreamTimeout, Some(trace)),
+        Err(_) => failed(ctx, Reason::UpstreamTimeout, Some(trace)),
     }
+}
+
+fn failed<'a>(ctx: &ForwardContext<'a>, reason: Reason, trace: Option<UpstreamTrace<'a>>) -> Outcome<'a> {
+    let deny = DenyContext {
+        site: Some(ctx.site),
+        request_id: ctx.request_id,
+        host: ctx.authority,
+    };
+    let response = deny_response(&ctx.runtime.snapshot, reason, &deny);
+    Outcome::upstream_failed(reason, ctx.decision, response, trace)
 }
 
 fn select_target<'a>(

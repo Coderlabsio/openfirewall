@@ -5,13 +5,12 @@ use openfirewall_config::values::TargetUrl;
 use openfirewall_core::{Decision, Reason};
 
 use super::body::ProxyBody;
-use super::deny::deny_response;
 
 /// What happened to a request, for the response and the access log.
 pub(crate) struct Outcome<'a> {
     pub(crate) response: Response<ProxyBody>,
     pub(crate) decision: Decision,
-    /// Deny reason, or the upstream failure on an allowed request.
+    /// Deny or would-deny reason, or the upstream failure on a forwarded request.
     pub(crate) reason: Option<Reason>,
     pub(crate) upstream: Option<UpstreamTrace<'a>>,
 }
@@ -24,29 +23,39 @@ pub(crate) struct UpstreamTrace<'a> {
 }
 
 impl<'a> Outcome<'a> {
-    pub(crate) fn denied(reason: Reason) -> Self {
+    pub(crate) fn denied(reason: Reason, response: Response<ProxyBody>) -> Self {
         Self {
-            response: deny_response(reason),
+            response,
             decision: Decision::Deny(reason),
             reason: Some(reason),
             upstream: None,
         }
     }
 
-    pub(crate) fn forwarded(response: Response<ProxyBody>, trace: UpstreamTrace<'a>) -> Self {
+    /// Answered by the upstream; `decision` is allow or would-deny.
+    pub(crate) fn forwarded(
+        response: Response<ProxyBody>,
+        decision: Decision,
+        trace: UpstreamTrace<'a>,
+    ) -> Self {
         Self {
             response,
-            decision: Decision::Allow,
-            reason: None,
+            decision,
+            reason: decision.reason(),
             upstream: Some(trace),
         }
     }
 
-    /// Allowed, but the upstream could not answer.
-    pub(crate) fn upstream_failed(reason: Reason, trace: Option<UpstreamTrace<'a>>) -> Self {
+    /// Forwarded, but the upstream could not answer.
+    pub(crate) fn upstream_failed(
+        reason: Reason,
+        decision: Decision,
+        response: Response<ProxyBody>,
+        trace: Option<UpstreamTrace<'a>>,
+    ) -> Self {
         Self {
-            response: deny_response(reason),
-            decision: Decision::Allow,
+            response,
+            decision,
             reason: Some(reason),
             upstream: trace,
         }

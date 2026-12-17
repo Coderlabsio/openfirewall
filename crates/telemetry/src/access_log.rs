@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use openfirewall_core::{Decision, Reason};
+use openfirewall_core::{Decision, Mode, Reason};
 
 /// `target` of access log events, so pipelines can split them from operational events.
 pub const ACCESS_TARGET: &str = "access";
@@ -33,8 +33,16 @@ pub struct AccessLog<'a> {
     pub http_version: &'a str,
     /// Whether the client connection uses TLS.
     pub tls: bool,
-    /// Allow or deny.
+    /// Allow, would deny (monitor) or deny.
     pub decision: Decision,
+    /// The site's mode (`enforce` or `monitor`), if the host matched.
+    pub mode: Option<Mode>,
+    /// `operationId` of the matched OpenAPI operation.
+    pub operation_id: Option<&'a str>,
+    /// Path template of the matched OpenAPI operation.
+    pub path_template: Option<&'a str>,
+    /// Name of the rule that allowed or denied the request.
+    pub rule: Option<&'a str>,
     /// Why the upstream did not answer the request: the deny reason, or an upstream failure
     /// on an allowed request.
     pub reason: Option<Reason>,
@@ -68,6 +76,10 @@ impl AccessLog<'_> {
             http_version = self.http_version,
             tls = self.tls,
             decision = self.decision.as_str(),
+            mode = self.mode.map(Mode::as_str),
+            operation_id = self.operation_id,
+            path_template = self.path_template,
+            rule = self.rule,
             reason = self.reason.map(Reason::as_str),
             reason_class = self.reason.map(|r| r.class().as_str()),
             status = self.status,

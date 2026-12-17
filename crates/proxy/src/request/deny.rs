@@ -1,23 +1,37 @@
-use http::{Response, StatusCode};
+use std::time::SystemTime;
+
+use http::Response;
 use openfirewall_core::Reason;
+use openfirewall_policy::Snapshot;
+use openfirewall_responses::RenderContext;
 
-use super::body::{ProxyBody, empty};
+use super::body::{ProxyBody, full};
 
-/// Status for a request OpenFirewall answers itself. The body is always empty, so the
-/// response reveals nothing beyond the status (PLAN §8; configurable pages come later).
-pub(crate) fn status_for(reason: Reason) -> StatusCode {
-    match reason {
-        // PLAN §9 step 4: an unknown host gets 421 Misdirected Request (RFC 9110 §15.5.20).
-        Reason::HostUnknown => StatusCode::MISDIRECTED_REQUEST,
-        Reason::UpgradeNotAllowed => StatusCode::NOT_FOUND,
-        Reason::IpDenied => StatusCode::FORBIDDEN,
-        Reason::UpstreamUnavailable => StatusCode::BAD_GATEWAY,
-        Reason::UpstreamTimeout => StatusCode::GATEWAY_TIMEOUT,
-    }
+/// What a deny response may show about the request.
+pub(crate) struct DenyContext<'a> {
+    pub(crate) site: Option<usize>,
+    pub(crate) request_id: &'a str,
+    pub(crate) host: &'a str,
 }
 
-pub(crate) fn deny_response(reason: Reason) -> Response<ProxyBody> {
-    let mut response = Response::new(empty());
-    *response.status_mut() = status_for(reason);
+/// The response OpenFirewall sends for `reason`, built from the snapshot's deny policies.
+pub(crate) fn deny_response(
+    snapshot: &Snapshot,
+    reason: Reason,
+    ctx: &DenyContext<'_>,
+) -> Response<ProxyBody> {
+    let timestamp = httpdate::fmt_http_date(SystemTime::now());
+    let rendered = snapshot.respond(
+        ctx.site,
+        &RenderContext {
+            reason,
+            request_id: ctx.request_id,
+            host: ctx.host,
+            timestamp: &timestamp,
+        },
+    );
+    let mut response = Response::new(full(rendered.body));
+    *response.status_mut() = rendered.status;
+    *response.headers_mut() = rendered.headers;
     response
 }

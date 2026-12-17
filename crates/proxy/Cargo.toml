@@ -12,11 +12,14 @@ openfirewall-core.workspace = true
 openfirewall-config.workspace = true
 openfirewall-http.workspace = true
 openfirewall-policy.workspace = true
+openfirewall-responses.workspace = true
 openfirewall-telemetry.workspace = true
 arc-swap.workspace = true
 bytes.workspace = true
 http.workspace = true
 http-body-util.workspace = true
+# HTTP date for the `{{timestamp}}` of deny pages; already used by hyper.
+httpdate = "1"
 hyper.workspace = true
 hyper-util.workspace = true
 notify.workspace = true

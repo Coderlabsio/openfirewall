@@ -82,18 +82,25 @@ impl ConnectionTask {
         if let Err(error) = self.stream.set_nodelay(true) {
             tracing::debug!(error = %error, "set_nodelay failed");
         }
-        let conn = Arc::new(ConnInfo {
-            listener: self.name,
-            peer: self.peer,
-            tls: self.tls.is_some(),
-        });
+        let conn = |sni: Option<&str>| {
+            Arc::new(ConnInfo {
+                listener: self.name.clone(),
+                peer: self.peer,
+                tls: sni.is_some(),
+                sni: sni.map(str::to_owned),
+            })
+        };
         let Some(acceptor) = self.tls else {
-            serve_connection(self.stream, conn, ctx.shared, &self.protocols, ctx.shutdown).await;
+            serve_connection(self.stream, conn(None), ctx.shared, &self.protocols, ctx.shutdown).await;
             return;
         };
         let handshake_timeout = ctx.shared.load().snapshot.limits.handshake_timeout.get();
         match tokio::time::timeout(handshake_timeout, acceptor.accept(self.stream)).await {
-            Ok(Ok(stream)) => serve_connection(stream, conn, ctx.shared, &self.protocols, ctx.shutdown).await,
+            Ok(Ok(stream)) => {
+                // The SNI resolver refuses handshakes without a server name, so it is set.
+                let conn = conn(Some(stream.get_ref().1.server_name().unwrap_or_default()));
+                serve_connection(stream, conn, ctx.shared, &self.protocols, ctx.shutdown).await;
+            }
             Ok(Err(error)) => tracing::debug!(peer = %self.peer, error = %error, "TLS handshake failed"),
             Err(_) => tracing::debug!(peer = %self.peer, "TLS handshake timed out"),
         }
