@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 
+use super::names::{name_problems, valid_name};
+use super::policy_rules::check_policy;
+use super::response_rules::{check_global_responses, check_site_responses};
 use crate::model::{Limits, OnUntrusted};
 use crate::values::UpstreamRef;
 use crate::{Config, Violation};
-
-const MAX_NAME_LEN: usize = 64;
 
 /// Checks the rules serde types cannot express. Returns every violation found.
 #[must_use]
@@ -16,6 +17,7 @@ pub fn validate(config: &Config) -> Vec<Violation> {
     check_upstreams(config, &mut violations);
     check_sites(config, &mut violations);
     check_limits(&config.defaults.limits, &mut violations);
+    check_global_responses(&config.responses, &mut violations);
     violations
 }
 
@@ -91,6 +93,8 @@ fn check_sites(config: &Config, out: &mut Vec<Violation>) {
                 upstream: upstream.clone(),
             });
         }
+        check_policy(site, out);
+        check_site_responses(site, &config.responses.templates, out);
     }
 }
 
@@ -108,6 +112,12 @@ fn check_limits(limits: &Limits, out: &mut Vec<Violation>) {
             u64::from(limits.headers_count),
             1,
             1000,
+        ),
+        (
+            "defaults.limits.uri_bytes",
+            limits.uri_bytes.bytes(),
+            256,
+            64 * 1024,
         ),
         (
             "defaults.limits.max_connections",
@@ -145,31 +155,19 @@ fn millis(duration: crate::values::HumanDuration) -> u64 {
 }
 
 fn check_names<'a>(kind: &'static str, names: impl Iterator<Item = &'a str>, out: &mut Vec<Violation>) {
-    let mut seen = HashSet::new();
-    for name in names {
-        if !valid_name(name) {
-            out.push(Violation::InvalidName {
-                kind,
-                name: name.to_owned(),
-            });
-        }
-        if !seen.insert(name) {
-            out.push(Violation::DuplicateName {
-                kind,
-                name: name.to_owned(),
-            });
-        }
+    let (invalid, repeated) = name_problems(names);
+    for name in invalid {
+        out.push(Violation::InvalidName {
+            kind,
+            name: name.to_owned(),
+        });
     }
-}
-
-fn valid_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    let first_ok = bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    first_ok
-        && name.len() <= MAX_NAME_LEN
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    for name in repeated {
+        out.push(Violation::DuplicateName {
+            kind,
+            name: name.to_owned(),
+        });
+    }
 }
 
 /// Loopback, private (RFC 1918), link-local or unique-local (RFC 4193) addresses.

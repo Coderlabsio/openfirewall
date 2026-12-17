@@ -4,9 +4,10 @@
 
 use std::path::Path;
 
-use openfirewall_config::model::{IpSource, OnUntrusted};
-use openfirewall_config::values::{TargetUrl, UpstreamRef};
+use openfirewall_config::model::{IpSource, OnUntrusted, Policy, RuleAction, ServersMode};
+use openfirewall_config::values::{TargetUrl, UpstreamRef, UrlPath};
 use openfirewall_config::{ConfigError, Violation, load_with_env};
+use openfirewall_core::{Mode, ReasonClass};
 
 fn env(name: &str) -> Option<String> {
     (name == "APP_PORT").then(|| "9000".to_owned())
@@ -37,10 +38,23 @@ upstreams:
     timeouts: { connect: 2s }
     host_header: upstream
 include: ["sites/*.yml"]
+responses:
+  templates:
+    json: { file: pages/deny.json, content_type: application/json }
+  by_class:
+    forbidden: { status: 403, template: json }
 sites:
   - name: api
     hosts: [api.example.com]
     upstream: app
+    mode: monitor
+    policy:
+      type: api
+      openapi: { spec: specs/api.yml, servers: { override: /v1 } }
+      rules:
+        - { name: health, match: { path: /health, methods: [get, HEAD] }, action: allow }
+    responses:
+      deny: { status: 404, template: json, headers: { Cache-Control: no-store } }
 "#;
 
 #[test]
@@ -51,7 +65,8 @@ fn loads_main_file_includes_and_expansions() {
         dir.path(),
         "sites/web.yml",
         "version: 1\nsites:\n  - name: web\n    hosts: [{ pattern: '*.example.com', exclude: [api.example.com] }]\n    \
-         tls: { cert_file: certs/web.pem, key_file: certs/web.key }\n    upstream: http://frontend\n",
+         tls: { cert_file: certs/web.pem, key_file: certs/web.key }\n    upstream: http://frontend\n    \
+         policy: { type: spa, options: { asset_prefixes: [/assets/] } }\n",
     );
 
     let config = load_with_env(&dir.path().join("openfirewall.yml"), &env).unwrap();
@@ -77,6 +92,32 @@ fn loads_main_file_includes_and_expansions() {
     assert!(tls.cert_file.is_absolute());
     assert!(tls.cert_file.ends_with("sites/certs/web.pem"));
     assert_eq!(config.files.len(), 2);
+
+    let api = &config.sites[0];
+    assert_eq!(api.mode, Some(Mode::Monitor));
+    let Policy::Api { openapi, rules } = &api.policy else {
+        panic!("api policy expected");
+    };
+    assert!(openapi.spec.ends_with("specs/api.yml") && openapi.spec.is_absolute());
+    assert_eq!(
+        openapi.servers,
+        ServersMode::Override(UrlPath::parse("/v1").unwrap())
+    );
+    assert!(openapi.implicit_head);
+    assert_eq!(rules[0].matcher.methods[0].as_str(), "GET");
+    assert_eq!(rules[0].action, RuleAction::Allow);
+    let Policy::Spa { options, .. } = &web.policy else {
+        panic!("spa policy expected");
+    };
+    assert_eq!(options.asset_prefixes, [UrlPath::parse("/assets/").unwrap()]);
+    assert!(options.allowed_extensions.iter().any(|ext| ext == "woff2"));
+    let template = &config.responses.templates["json"];
+    assert!(template.file.is_absolute() && template.file.ends_with("pages/deny.json"));
+    assert_eq!(config.responses.by_class[&ReasonClass::Forbidden].status, 403);
+    assert_eq!(
+        api.responses.deny.as_ref().unwrap().headers["Cache-Control"],
+        "no-store"
+    );
 }
 
 #[test]
@@ -113,8 +154,21 @@ upstreams:
   empty: { targets: [] }
 defaults:
   limits: { header_bytes: 1KiB }
+responses:
+  templates:
+    Bad: { file: x.html, content_type: "" }
+  deny: { status: 200, template: nope, headers: { Content-Length: "1", "a b": x } }
 sites:
-  - { name: a, hosts: [], upstream: missing }
+  - { name: a, hosts: [], upstream: missing, policy: { type: rules, rules: [] } }
+  - name: b
+    hosts: [b.test]
+    upstream: http://b
+    policy:
+      type: static
+      options: { allowed_extensions: [".js"], asset_prefixes: [/assets] }
+      rules:
+        - { name: r, match: { path: /a, path_prefix: /b }, action: allow }
+        - { name: r, match: { methods: [GET] }, action: deny }
 "#;
     write(dir.path(), "main.yml", yaml);
     let ConfigError::Invalid { violations } = load_with_env(&dir.path().join("main.yml"), &env).unwrap_err()
@@ -149,6 +203,17 @@ sites:
             site: "a".into(),
             upstream: "missing".into(),
         },
+        Violation::EmptyRules { site: "a".into() },
+        Violation::InvalidRule {
+            site: "b".into(),
+            rule: "r".into(),
+            problem: "name is used twice".into(),
+        },
+        Violation::InvalidRule {
+            site: "b".into(),
+            rule: "r".into(),
+            problem: "match needs exactly one of `path` and `path_prefix`".into(),
+        },
     ];
     for violation in &expected {
         assert!(
@@ -161,6 +226,30 @@ sites:
             .iter()
             .any(|v| matches!(v, Violation::OutOfRange { field, .. } if field.contains("header_bytes")))
     );
+    let count = |pred: fn(&Violation) -> bool| violations.iter().filter(|v| pred(v)).count();
+    assert_eq!(count(|v| matches!(v, Violation::InvalidTemplate { .. })), 2);
+    assert_eq!(count(|v| matches!(v, Violation::InvalidResponse { .. })), 4);
+    assert_eq!(count(|v| matches!(v, Violation::InvalidStaticOptions { .. })), 2);
+}
+
+#[test]
+fn rejects_unknown_policy_type_and_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    for policy in [
+        "{ type: cms }",
+        "{ type: api }",
+        "{ type: static, openapi: { spec: x.yml } }",
+        "{ type: rules, rules: [{ name: r, match: { path: /a/../b }, action: allow }] }",
+        "{ type: rules, rules: [{ name: r, match: { path: /a, methods: [CONNECT] }, action: allow }] }",
+    ] {
+        let yaml = format!(
+            "version: 1\nlisteners: [{{ name: a, bind: ['127.0.0.1:1'], tls: off }}]\n\
+             sites: [{{ name: s, hosts: [s.test], upstream: http://s, policy: {policy} }}]\n"
+        );
+        write(dir.path(), "main.yml", &yaml);
+        let error = load_with_env(&dir.path().join("main.yml"), &env).unwrap_err();
+        assert!(matches!(error, ConfigError::Field { .. }), "{policy}: {error}");
+    }
 }
 
 #[test]

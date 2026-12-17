@@ -63,6 +63,41 @@ pub enum Violation {
         /// Upstream name.
         upstream: String,
     },
+    /// A site rule is malformed.
+    InvalidRule {
+        /// Site name.
+        site: String,
+        /// Rule name.
+        rule: String,
+        /// What is wrong.
+        problem: String,
+    },
+    /// A `rules` site declares no rule, so it would deny everything.
+    EmptyRules {
+        /// Site name.
+        site: String,
+    },
+    /// A `static`/`spa` site's options are malformed.
+    InvalidStaticOptions {
+        /// Site name.
+        site: String,
+        /// What is wrong.
+        problem: String,
+    },
+    /// A response template is malformed.
+    InvalidTemplate {
+        /// Template name.
+        template: String,
+        /// What is wrong.
+        problem: String,
+    },
+    /// A deny response is malformed.
+    InvalidResponse {
+        /// Where it is declared (`responses.deny`, `site "api" responses.by_class.forbidden`).
+        scope: String,
+        /// What is wrong.
+        problem: String,
+    },
     /// A numeric setting is out of its allowed range.
     OutOfRange {
         /// Dotted field path.
@@ -104,6 +139,17 @@ impl fmt::Display for Violation {
                 write!(f, "site {site:?} uses unknown upstream {upstream:?}")
             }
             Self::UpstreamWithoutTargets { upstream } => write!(f, "upstream {upstream:?} has no targets"),
+            Self::InvalidRule { site, rule, problem } => {
+                write!(f, "site {site:?} rule {rule:?}: {problem}")
+            }
+            Self::EmptyRules { site } => {
+                write!(f, "site {site:?} has policy type `rules` but no rules")
+            }
+            Self::InvalidStaticOptions { site, problem } => write!(f, "site {site:?} options: {problem}"),
+            Self::InvalidTemplate { template, problem } => {
+                write!(f, "responses.templates.{template}: {problem}")
+            }
+            Self::InvalidResponse { scope, problem } => write!(f, "{scope}: {problem}"),
             Self::OutOfRange {
                 field,
                 value,

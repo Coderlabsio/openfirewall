@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{ClientIp, Defaults, Listener, Logging, Site, Upstream};
+use super::{ClientIp, Defaults, Listener, Logging, Responses, Site, Upstream};
 
 /// The main file (`openfirewall.yml`).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -23,6 +23,9 @@ pub struct GlobalFile {
     /// Defaults for every site.
     #[serde(default)]
     pub defaults: Defaults,
+    /// Deny responses and their templates.
+    #[serde(default)]
+    pub responses: Responses,
     /// Log output.
     #[serde(default)]
     pub logging: Logging,

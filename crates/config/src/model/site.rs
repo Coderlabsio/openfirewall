@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use openfirewall_core::Mode;
+
+use super::{Policy, SiteResponses};
 use crate::values::{HostPattern, UpstreamRef};
 
 /// A protected application, selected by host.
@@ -18,6 +21,14 @@ pub struct Site {
     pub tls: Option<SiteTls>,
     /// Upstream name or direct target URL.
     pub upstream: UpstreamRef,
+    /// `enforce` or `monitor`. Default: `defaults.mode`.
+    #[serde(default)]
+    pub mode: Option<Mode>,
+    /// What the site lets through.
+    pub policy: Policy,
+    /// Deny responses for this site.
+    #[serde(default)]
+    pub responses: SiteResponses,
 }
 
 /// PEM certificate chain and private key.
