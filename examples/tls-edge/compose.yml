@@ -9,6 +9,7 @@ services:
     ports: ["127.0.0.1:8443:8443"]
     volumes:
       - ./openfirewall:/config:ro
+      - ../todo-api/openapi.yml:/todo-api/openapi.yml:ro   # the API contract
     networks: [front, back]
     depends_on: [api, web]
 

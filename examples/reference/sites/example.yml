@@ -1,11 +1,44 @@
 version: 1
 sites:
+  # ── API described by OpenAPI 3.0/3.1: only its operations pass ─────────────
   - name: example-api
     hosts: ["api.example.com"]
     upstream: app
     # tls: { cert_file: ../certs/api.example.com.pem, key_file: ../certs/api.example.com.key }
+    policy:
+      type: api
+      openapi:
+        spec: ../specs/example-api.openapi.yml   # relative to this file; local and relative $refs only
+        servers: use              # ignore (default) | use: prefix paths with servers[].url paths (/v1) | { override: /api }
+        implicit_head: true       # every GET also allows HEAD
+      rules:                      # checked first, in order; the first match decides
+        - { name: health, match: { path: /health, methods: [GET, HEAD] }, action: allow }
+        - { name: no-delete, match: { path_prefix: /v1/users/, methods: [DELETE] }, action: deny }
+    responses:                    # this site answers in JSON
+      deny: { status: 404, template: json }
+      by_class:
+        invalid_request: { status: 400, template: json, expose_reason: true }   # shows {{reason}}
 
+  # ── Single-page app: assets + any extensionless path (client-side routes) ──
   - name: example-tenants
     hosts:
       - { pattern: "*.example.com", exclude: ["www.example.com"] }
     upstream: http://frontend:80
+    mode: monitor                 # roll out in monitor first, then switch to enforce
+    policy:
+      type: spa                   # or `static`: files and directory indexes only
+      options:
+        asset_prefixes: [/assets/, /static/]       # files with an extension are served only here
+        allowed_extensions: [js, mjs, css, png, jpg, svg, webp, woff2, ico, json, map]
+        directory_index: true     # paths ending in / (index pages)
+        query: allow              # allow | reject (default: reject for static, allow for spa)
+      # Paths with a segment starting with "." (.env, .git/) are always denied, except /.well-known/.
+
+  # ── Hand-written allowlist ─────────────────────────────────────────────────
+  - name: example-hooks
+    hosts: ["hooks.example.com"]
+    upstream: app
+    policy:
+      type: rules
+      rules:
+        - { name: github, match: { path: /github, methods: [POST] }, action: allow }

@@ -4,3 +4,6 @@ sites:
     hosts: ["www.localhost"]
     tls: { cert_file: ../certs/www.localhost.pem, key_file: ../certs/www.localhost.key }
     upstream: http://web:80
+    mode: monitor                   # observe first: undeclared requests are logged as would_deny
+    policy:
+      type: static                  # GET/HEAD of html, css, js, images, fonts…; no dotfiles

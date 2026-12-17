@@ -17,6 +17,7 @@ services:
     image: openfirewall:local
     volumes:
       - ./openfirewall:/config:ro
+      - ../todo-api/openapi.yml:/todo-api/openapi.yml:ro   # the API contract
     networks:
       front: { ipv4_address: 172.30.0.20 }
       back: {}

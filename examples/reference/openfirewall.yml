@@ -28,12 +28,26 @@ upstreams:
     host_header: preserve
 
 defaults:
+  mode: enforce                   # enforce | monitor (log would_deny, block nothing); sites may override
   limits:
     header_bytes: 16KiB
     headers_count: 100
+    uri_bytes: 8KiB               # path + query; longer → uri_too_long
     idle_timeout: 75s
     handshake_timeout: 10s
     max_connections: 10000
+
+# Deny responses. Default for every deny: 404 with an empty body, so a client cannot tell
+# an undeclared path from a forbidden one. Precedence: site by_class > global by_class >
+# site deny > global deny. Unknown hosts (421), suspected smuggling (400 + close) and
+# upstream failures (502/504) are fixed.
+responses:
+  templates:                      # {{status}} {{status_text}} {{request_id}} {{host}} {{timestamp}}
+    html: { file: pages/deny.html, content_type: "text/html; charset=utf-8" }
+    json: { file: pages/deny.json, content_type: application/json }
+  deny: { status: 404, template: html }
+  by_class:                       # not_declared | invalid_request | too_large | forbidden | upstream_error
+    forbidden: { status: 403, headers: { Cache-Control: no-store } }
 
 logging:
   format: json

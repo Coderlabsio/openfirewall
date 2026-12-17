@@ -4,3 +4,6 @@ sites:
     hosts: ["api.localhost"]
     tls: { cert_file: ../certs/api.localhost.pem, key_file: ../certs/api.localhost.key }
     upstream: http://api:8000
+    policy:
+      type: api
+      openapi: { spec: ../../../todo-api/openapi.yml }

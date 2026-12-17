@@ -13,18 +13,25 @@ It ships as a single static binary and as a small Docker image, with the same CL
 | Config | `openfirewall.yml` plus `include` globs of site files. `${ENV:NAME}` and `${FILE:path}` are expanded after YAML parsing. Unknown fields are rejected, and every rule violation is reported at once. A JSON Schema comes from `openfirewall schema`. |
 | Listeners | TLS (rustls; SNI selects each site's certificate; ALPN h2 and http/1.1; minimum TLS 1.2 or 1.3) or plain HTTP. Plain HTTP on a public address is refused unless `client_ip.trusted_proxies` is set. |
 | Client IP | `trusted_proxies` (`preset: cloudflare`, CIDRs). Sources: `cf-connecting-ip`, `true-client-ip`, `x-real-ip`, `x-forwarded-for` and `forwarded`, read from the rightmost untrusted hop. `on_untrusted: use_peer_addr \| reject`. |
-| Host router | Exact hosts and one-label wildcards (`*.example.com`) with exclusions. Exact matches win, and a host declared twice is an error. |
+| Host router | Exact hosts and one-label wildcards (`*.example.com`) with exclusions. Exact matches win, and a host declared twice is an error. On TLS, a `Host` that belongs to another site than the SNI gets `421`. |
+| Allowlist | Each site has a `policy`. `api`: the operations (paths and methods) of an OpenAPI 3.0/3.1 document, with local and relative `$ref`s (never remote), `servers` prefixes and implicit `HEAD`. `static`: `GET`/`HEAD` of allowed file extensions under asset prefixes, directory indexes, no query by default. `spa`: like `static`, plus any extensionless path. `rules`: hand-written `match: { path \| path_prefix, methods }` with `allow`/`deny`. Rules are checked first in every type; the first match wins. Dotfiles (`.env`, `.git/`) are never served by `static`/`spa`, except `/.well-known/`. |
+| Normalization | The path is checked, never rewritten, so what was validated is byte for byte what is forwarded. Refused: `.`/`..` segments (also encoded, also `..;`), `//`, encoded `/` `\` NUL and control characters, double encoding, invalid UTF-8, targets over `limits.uri_bytes`. |
+| Anti-smuggling | `Content-Length` with `Transfer-Encoding`, repeated or listed `Content-Length`, any transfer coding but a single `chunked`, repeated `Host`, `Host` ≠ `:authority`: `400` and the connection closes. HTTP/1.1 requests with `Transfer-Encoding` always close the connection after the response. |
+| Modes | `enforce` or `monitor`, globally (`defaults.mode`) or per site. In `monitor`, undeclared requests are forwarded and logged as `would_deny`. Protocol checks (smuggling, upgrades, unknown host, untrusted peer) always enforce. |
 | Upstreams | HTTP/1.1 over TCP or a unix socket, round robin, connect/response-header/idle timeouts, `host_header: preserve \| upstream \| <value>`. Path and query are forwarded byte for byte. |
 | Headers | Hop-by-hop headers are removed in both directions. Client-sent `X-Forwarded-*`, `Forwarded`, `X-Real-IP` and `X-Request-Id` are replaced. Every response carries `X-Request-Id`. |
-| Denials | Empty body. Unknown host `421`. Protocol upgrades (WebSocket) and `CONNECT` `404`, never forwarded. Untrusted peer under `reject` `403`. Upstream down `502`, upstream timeout `504`. |
-| Logs | One JSON line per request (`target: access`) with decision, reason and reason class. Query strings, bodies, cookies and credentials are never logged. |
-| Reload | On file changes (500 ms debounce) and on `SIGHUP`. A bad config keeps the running one, and in-flight requests finish on the config they started with. `SIGTERM` drains connections for up to 30 s. |
+| Denials | `404` with an empty body by default, whatever the reason, so the response is not an oracle. Configurable globally and per site, per reason class (`not_declared`, `invalid_request`, `too_large`, `forbidden`): status, headers and a body template with `{{status}}`, `{{status_text}}`, `{{request_id}}`, `{{host}}`, `{{timestamp}}` and, only with `expose_reason: true`, `{{reason}}`/`{{reason_class}}`. Values are escaped for HTML or JSON. Fixed: unknown host `421`, smuggling `400`, upstream down `502`, timeout `504`. Protocol upgrades (WebSocket) and `CONNECT` are never forwarded. |
+| Logs | One JSON line per request (`target: access`) with decision (`allow`, `would_deny`, `deny`), reason, reason class, mode, and the matching `operation_id`/`path_template` or `rule`. Query strings, bodies, cookies and credentials are never logged. |
+| Reload | On changes to config files, certificates, specs (and their `$ref`s) and templates (500 ms debounce), and on `SIGHUP`. A bad config keeps the running one, and in-flight requests finish on the config they started with. `SIGTERM` drains connections for up to 30 s. |
 
 ## Usage
 
 ```sh
 openfirewall check  --config /etc/openfirewall     # file or directory; env OPENFIREWALL_CONFIG
 openfirewall run    --config /etc/openfirewall
+openfirewall routes --config /etc/openfirewall [--site api]   # what each site lets through
+openfirewall test   --config /etc/openfirewall GET https://api.example.com/users/1?x=y
+openfirewall test   --config /etc/openfirewall --site api -H 'Accept: application/json' DELETE /users/1
 openfirewall schema --file global|sites > openfirewall.schema.json
 ```
 
@@ -58,6 +65,25 @@ sites:
     hosts: ["api.example.com"]
     tls: { cert_file: ../certs/api.pem, key_file: ../certs/api.key }
     upstream: app
+    policy:
+      type: api
+      openapi: { spec: ../specs/api.openapi.yml }
+```
+
+`openfirewall test` shows the decision, the reason, the matching operation or rule, and the
+exact response a denied request would get:
+
+```
+$ openfirewall test --config examples/behind-proxy/openfirewall --peer 172.30.0.10 -H 'Host: api.localhost' PUT /todos
+site       todo-api (api, enforce)
+client     172.30.0.10
+decision   deny
+reason     method_not_allowed (not_declared)
+response   404 Not Found
+           content-type: application/json
+           x-request-id: test
+
+{"error": "Not Found", "request_id": "test"}
 ```
 
 ## Examples
@@ -72,9 +98,8 @@ A small JSON API (Python standard library only) with `GET/POST /todos`,
 headers the API received, so you can see what OpenFirewall sent. [`openapi.yml`](examples/todo-api/openapi.yml)
 is its OpenAPI 3.1 contract.
 
-> **Note:** the OpenAPI route allowlist is not enforced yet. Today the examples show host
-> routing, client IP handling, TLS and header rewriting. Once the allowlist lands, this same
-> spec will let only its five operations through.
+The examples mount this spec into OpenFirewall, so only its six operations (and `HEAD` for
+each `GET`) reach the API. Everything else gets `404` without touching the backend.
 
 ### `behind-proxy/`: an existing proxy in front
 
@@ -93,9 +118,12 @@ docker compose up -d --build
 curl -X POST http://api.localhost:8080/todos -H 'Content-Type: application/json' -d '{"title":"try openfirewall"}'
 curl http://api.localhost:8080/todos
 curl http://api.localhost:8080/whoami -H 'X-Forwarded-For: 6.6.6.6'   # spoofed hop is ignored
+curl -i http://api.localhost:8080/admin                                 # 404 + JSON page, path_not_declared
+curl -i -X PUT http://api.localhost:8080/todos                          # 404 too, method_not_allowed
+curl -i --path-as-is http://api.localhost:8080/todos/../admin           # 404, normalization_failed
 curl -i -H 'Host: admin.localhost' http://127.0.0.1:8080/               # 421, unknown host
 
-# Skipping the edge proxy is refused (403, reason ip_denied):
+# Skipping the edge proxy is refused (403, reason ip_denied, set by responses.by_class.forbidden):
 docker run --rm --network openfirewall-behind-proxy_front alpine:3 \
   wget -S -O- --header 'Host: api.localhost' http://172.30.0.20:8080/todos
 
@@ -111,7 +139,9 @@ curl ──TLS──► OpenFirewall :8443 ──► todo-api   (api.localhost)
 ```
 
 OpenFirewall terminates TLS and picks each site's certificate by SNI. Both backends sit on an
-internal network.
+internal network. The API is an `api` site in `enforce`; the website is a `static` site in
+`monitor`, the recommended way to start: nothing is blocked yet, and the access log shows
+what `enforce` would deny.
 
 ```sh
 cd examples/tls-edge
@@ -120,6 +150,7 @@ docker compose up -d --build
 
 curl --cacert openfirewall/certs/api.localhost.pem https://api.localhost:8443/whoami   # h2, X-Forwarded-Proto: https
 curl --cacert openfirewall/certs/www.localhost.pem https://www.localhost:8443/
+curl --cacert openfirewall/certs/www.localhost.pem https://www.localhost:8443/.git/config  # monitor: forwarded, logged would_deny
 curl -k --resolve admin.localhost:8443:127.0.0.1 https://admin.localhost:8443/          # handshake refused: unknown SNI
 curl -i --http1.1 --cacert openfirewall/certs/api.localhost.pem \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' https://api.localhost:8443/todos  # 404, upgrade_not_allowed
@@ -129,7 +160,8 @@ docker compose down
 
 ### `reference/`: annotated configuration
 
-Every config option with comments, split into a main file and a site file. It uses
+Every config option with comments: a main file with deny pages, and a site file with one
+site of each type (`api` with a spec, `spa` in monitor mode, `rules`). It uses
 `${ENV:APP_PORT}`. Check it with:
 
 ```sh
@@ -149,10 +181,12 @@ cargo deny check
 
 | Crate | Role |
 |---|---|
-| `core` | `Decision`, `Reason`, `ReasonClass`, `SiteId`, `HostName` |
+| `core` | `Decision`, `Reason`, `ReasonClass`, `Mode`, `SiteId`, `HostName` |
 | `config` | YAML model, loader, expansion, validation, schema |
-| `http` | Pure header logic: XFF/Forwarded parsing, hop-by-hop, forwarding headers, upgrade detection |
-| `policy` | `compile(Config) -> Snapshot`: host router, client IP resolver, request admission |
+| `http` | Pure request logic: path normalization, framing and authority checks, XFF/Forwarded parsing, hop-by-hop, forwarding headers, upgrade detection |
+| `openapi` | OpenAPI 3.0/3.1 loading with `$ref`s, path templates, route tree |
+| `responses` | Deny responses per site and class, logic-free templates with escaping |
+| `policy` | `compile(Config) -> Snapshot`: host router, client IP resolver, rules, site profiles, `evaluate` |
 | `telemetry` | Subscriber setup and the access log line |
 | `proxy` | Listeners, TLS/SNI, upstream clients, request handling, reload, signals |
 | `cli` | The `openfirewall` binary |
@@ -160,7 +194,12 @@ cargo deny check
 
 ## Current limitations
 
-- The OpenAPI allowlist, request validation and configurable deny pages are not implemented yet.
+- OpenAPI matching covers paths and methods only. Parameters, query strings, bodies and declared
+  security are not validated yet (phase 2), so `GET /todos/abc` matches `/todos/{id}` whatever its
+  schema says. Operation-level `servers` and OpenAPI 3.2 are not supported.
+- Deny templates have no `auto` (choice by `Accept`) and no `mimic_upstream`; upstream error
+  pages are fixed.
+- Normalization has no options: encoded slashes and `;` dot segments are always refused.
 - Wildcards match exactly one label. Regex hosts and `priority` are not supported.
 - `cloudflare` is the only trusted-proxy preset.
 - Changes to listeners, logging or `max_connections` need a restart; reload logs a warning.

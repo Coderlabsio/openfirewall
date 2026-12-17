@@ -1,0 +1,14 @@
+openapi: 3.1.0
+info: { title: Example API, version: 1.0.0 }
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /users:
+    get: { operationId: listUsers, responses: { "200": { description: ok } } }
+    post: { operationId: createUser, responses: { "201": { description: created } } }
+  /users/me:
+    get: { operationId: currentUser, responses: { "200": { description: ok } } }
+  /users/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    get: { operationId: getUser, responses: { "200": { description: ok } } }
+    delete: { operationId: deleteUser, responses: { "204": { description: deleted } } }

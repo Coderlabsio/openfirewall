@@ -17,6 +17,12 @@ upstreams:
       - url: http://api:8000
     timeouts: { connect: 2s, response_headers: 30s }
 
+responses:
+  templates:
+    json: { file: pages/deny.json, content_type: application/json }
+  by_class:
+    forbidden: { status: 403 }      # requests that skip the edge proxy (ip_denied)
+
 logging:
   format: json
   decisions: all

@@ -3,3 +3,9 @@ sites:
   - name: todo-api
     hosts: ["api.localhost"]
     upstream: todo
+    policy:
+      type: api
+      # Relative to this file: examples/todo-api/openapi.yml here; in the container /config/sites/../../.. is /.
+      openapi: { spec: ../../../todo-api/openapi.yml }
+    responses:
+      deny: { status: 404, template: json }
