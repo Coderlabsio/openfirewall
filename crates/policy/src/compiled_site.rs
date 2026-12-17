@@ -1,5 +1,8 @@
 use openfirewall_config::model::SiteTls;
-use openfirewall_core::SiteId;
+use openfirewall_core::{Mode, SiteId};
+use openfirewall_responses::DenyPolicy;
+
+use crate::SitePolicy;
 
 /// A site ready to serve requests.
 #[derive(Debug)]
@@ -10,4 +13,12 @@ pub struct CompiledSite {
     pub upstream: usize,
     /// Certificate files for TLS listeners.
     pub tls: Option<SiteTls>,
+    /// `enforce` or `monitor`.
+    pub mode: Mode,
+    /// `api`, `static`, `spa` or `rules`.
+    pub policy_type: &'static str,
+    /// What the site lets through.
+    pub policy: SitePolicy,
+    /// How the site answers denied requests.
+    pub deny: DenyPolicy,
 }

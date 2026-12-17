@@ -1,5 +1,8 @@
+use openfirewall_openapi::SpecError;
+use openfirewall_responses::ResponsesError;
+
 /// Why a configuration could not be compiled into a snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
     /// Two sites claim the same host or wildcard.
     #[error("host {host:?} is declared by both site {first:?} and site {second:?}")]
@@ -19,4 +22,15 @@ pub enum PolicyError {
         /// The missing upstream.
         upstream: String,
     },
+    /// A site's OpenAPI document could not be loaded.
+    #[error("site {site:?}: {source}")]
+    Spec {
+        /// The site.
+        site: String,
+        /// What went wrong.
+        source: Box<SpecError>,
+    },
+    /// A template or deny response could not be compiled.
+    #[error(transparent)]
+    Responses(#[from] ResponsesError),
 }

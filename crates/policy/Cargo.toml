@@ -11,9 +11,15 @@ publish.workspace = true
 openfirewall-core.workspace = true
 openfirewall-config.workspace = true
 openfirewall-http.workspace = true
+openfirewall-openapi.workspace = true
+openfirewall-responses.workspace = true
+bytes.workspace = true
 http.workspace = true
 ipnet.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

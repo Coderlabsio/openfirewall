@@ -120,14 +120,11 @@ mod tests {
         let error = router
             .add(3, &[pattern("api.example.com", &[])], &names)
             .unwrap_err();
-        assert_eq!(
+        assert!(matches!(
             error,
-            PolicyError::DuplicateHost {
-                host: "api.example.com".into(),
-                first: "api".into(),
-                second: "late".into()
-            }
-        );
+            PolicyError::DuplicateHost { host, first, second }
+                if host == "api.example.com" && first == "api" && second == "late"
+        ));
         assert!(router.add(3, &[pattern("*.example.com", &[])], &names).is_err());
     }
 }

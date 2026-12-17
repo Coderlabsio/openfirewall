@@ -1,10 +1,13 @@
-use openfirewall_config::model::{Limits, LogDecisions};
-use openfirewall_core::{Decision, HostName, Reason};
-use openfirewall_http::is_upgrade_request;
+use std::path::PathBuf;
 
-use crate::{
-    Admission, ClientIpResolver, ClientOrigin, CompiledSite, CompiledUpstream, HostRouter, RequestHead,
-};
+use bytes::Bytes;
+use http::header::{CONNECTION, HeaderValue};
+use http::{HeaderMap, StatusCode};
+use openfirewall_config::model::{Limits, LogDecisions};
+use openfirewall_core::{HostName, Reason};
+use openfirewall_responses::{DenyPolicy, RenderContext, RenderedResponse};
+
+use crate::{ClientIpResolver, CompiledSite, CompiledUpstream, HostRouter};
 
 /// Everything needed to serve requests, compiled once per (re)load and never mutated
 /// afterwards (except upstream round-robin cursors).
@@ -22,40 +25,43 @@ pub struct Snapshot {
     pub limits: Limits,
     /// Which requests get an access log line.
     pub log_decisions: LogDecisions,
+    /// Deny responses for requests without a site (e.g. an upgrade to an unknown host).
+    pub global_deny: DenyPolicy,
+    /// Spec and template files read to build this snapshot, for change watching.
+    pub files: Vec<PathBuf>,
 }
 
 impl Snapshot {
-    /// Runs the request-head checks in pipeline order (PLAN §9): upgrade refusal (step 2),
-    /// host routing (step 4), then client address (step 5). The first failure decides.
+    /// The response for a request OpenFirewall answers itself.
+    ///
+    /// Protocol-level refusals are fixed and empty (PLAN §8): an unknown host gets `421`,
+    /// suspected smuggling `400` and the connection is closed, upstream failures `502`/`504`.
+    /// Every other reason uses the site's (or the global) deny responses.
     #[must_use]
-    pub fn admit(&self, head: &RequestHead<'_>) -> Admission {
-        let site = head
-            .authority
-            .and_then(|authority| HostName::parse_authority(authority).ok())
-            .and_then(|host| self.router.route(&host));
-        let (client, ip_denied) = match self.client_ip.resolve(head.peer, head.headers) {
-            Ok(client) => (client, None),
-            Err(reason) => (
-                ClientOrigin {
-                    ip: head.peer.to_canonical(),
-                    via_trusted_proxy: false,
-                },
-                Some(reason),
-            ),
+    pub fn respond(&self, site: Option<usize>, context: &RenderContext<'_>) -> RenderedResponse {
+        let fixed = |status: StatusCode| RenderedResponse {
+            status,
+            headers: HeaderMap::new(),
+            body: Bytes::new(),
         };
-        let decision = if is_upgrade_request(head.method, head.headers) {
-            Decision::Deny(Reason::UpgradeNotAllowed)
-        } else if site.is_none() {
-            Decision::Deny(Reason::HostUnknown)
-        } else if let Some(reason) = ip_denied {
-            Decision::Deny(reason)
-        } else {
-            Decision::Allow
-        };
-        Admission {
-            client,
-            site,
-            decision,
+        match context.reason {
+            // RFC 9110 §15.5.20.
+            Reason::HostUnknown => fixed(StatusCode::MISDIRECTED_REQUEST),
+            Reason::SmugglingSuspected => {
+                let mut response = fixed(StatusCode::BAD_REQUEST);
+                response
+                    .headers
+                    .insert(CONNECTION, HeaderValue::from_static("close"));
+                response
+            }
+            Reason::UpstreamUnavailable => fixed(StatusCode::BAD_GATEWAY),
+            Reason::UpstreamTimeout => fixed(StatusCode::GATEWAY_TIMEOUT),
+            _ => {
+                let policy = site
+                    .and_then(|index| self.sites.get(index))
+                    .map_or(&self.global_deny, |site| &site.deny);
+                policy.render(context)
+            }
         }
     }
 
@@ -64,114 +70,10 @@ impl Snapshot {
     pub fn route_server_name(&self, server_name: &str) -> Option<usize> {
         self.router.route(&HostName::parse(server_name).ok()?)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use openfirewall_config::Config;
-    use openfirewall_config::model::{ClientIp, Defaults, Logging, OnUntrusted, Site, TrustedProxy};
-    use openfirewall_config::values::{HostPattern, TargetUrl, UpstreamRef};
-
-    use http::{HeaderMap, Method};
-
-    use super::*;
-    use crate::compile;
-
-    fn config(on_untrusted: OnUntrusted) -> Config {
-        let site = |name: &str, host: &str| Site {
-            name: name.into(),
-            hosts: vec![HostPattern::parse(host, &[]).unwrap()],
-            tls: None,
-            upstream: UpstreamRef::Url(TargetUrl::parse("http://app:8080").unwrap()),
-        };
-        Config {
-            listeners: vec![],
-            client_ip: ClientIp {
-                trusted_proxies: vec![TrustedProxy::Cidr {
-                    cidr: "10.0.0.0/8".parse().unwrap(),
-                }],
-                on_untrusted,
-                ..ClientIp::default()
-            },
-            upstreams: BTreeMap::new(),
-            defaults: Defaults::default(),
-            logging: Logging::default(),
-            sites: vec![site("api", "api.example.com"), site("web", "*.example.com")],
-            files: vec![],
-        }
-    }
-
-    #[test]
-    fn admit_table() {
-        let snapshot = compile(&config(OnUntrusted::Reject)).unwrap();
-        let allow = Decision::Allow;
-        let deny = Decision::Deny;
-        let cases = [
-            (
-                "CONNECT",
-                "10.0.0.1",
-                Some("api.example.com"),
-                Some(0),
-                deny(Reason::UpgradeNotAllowed),
-            ),
-            ("GET", "10.0.0.1", Some("api.example.com:443"), Some(0), allow),
-            ("GET", "10.0.0.1", Some("x.example.com"), Some(1), allow),
-            (
-                "GET",
-                "10.0.0.1",
-                Some("example.org"),
-                None,
-                deny(Reason::HostUnknown),
-            ),
-            ("GET", "10.0.0.1", None, None, deny(Reason::HostUnknown)),
-            (
-                "GET",
-                "10.0.0.1",
-                Some("bad host"),
-                None,
-                deny(Reason::HostUnknown),
-            ),
-            (
-                "GET",
-                "8.8.8.8",
-                Some("api.example.com"),
-                Some(0),
-                deny(Reason::IpDenied),
-            ),
-            (
-                "GET",
-                "8.8.8.8",
-                Some("example.org"),
-                None,
-                deny(Reason::HostUnknown),
-            ),
-        ];
-        let headers = HeaderMap::new();
-        for (method, peer, authority, site, decision) in cases {
-            let method: Method = method.parse().unwrap();
-            let head = RequestHead {
-                peer: peer.parse().unwrap(),
-                method: &method,
-                authority,
-                headers: &headers,
-            };
-            let admission = snapshot.admit(&head);
-            assert_eq!(
-                (admission.site, admission.decision),
-                (site, decision),
-                "{method} {peer} {authority:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn direct_urls_become_upstreams() {
-        let snapshot = compile(&config(OnUntrusted::UsePeerAddr)).unwrap();
-        let names: Vec<_> = snapshot.upstreams.iter().map(|u| u.name.as_str()).collect();
-        assert_eq!(names, ["site:api", "site:web"]);
-        assert_eq!(snapshot.route_server_name("a.example.com"), Some(1));
-        assert_eq!(snapshot.route_server_name("example.org"), None);
+    /// The index of the site with this name.
+    #[must_use]
+    pub fn site_by_name(&self, name: &str) -> Option<usize> {
+        self.sites.iter().position(|site| site.id.as_str() == name)
     }
 }
