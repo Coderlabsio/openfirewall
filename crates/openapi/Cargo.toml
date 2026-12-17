@@ -1,0 +1,20 @@
+[package]
+name = "openfirewall-openapi"
+description = "OpenFirewall OpenAPI engine: spec loading, $ref resolution and the route tree."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openfirewall-config.workspace = true
+http.workspace = true
+serde_norway.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

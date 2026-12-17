@@ -889,8 +889,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "http",
  "openfirewall-config",
+ "openfirewall-core",
+ "openfirewall-policy",
  "openfirewall-proxy",
+ "openfirewall-responses",
  "openfirewall-telemetry",
  "serde_json",
  "tokio",
@@ -919,6 +923,8 @@ name = "openfirewall-core"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "schemars",
+ "serde",
  "thiserror",
 ]
 
@@ -928,6 +934,7 @@ version = "0.1.0"
 dependencies = [
  "http",
  "proptest",
+ "thiserror",
 ]
 
 [[package]]
@@ -949,14 +956,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "openfirewall-openapi"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "openfirewall-config",
+ "proptest",
+ "serde_norway",
+ "thiserror",
+]
+
+[[package]]
 name = "openfirewall-policy"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "http",
  "ipnet",
  "openfirewall-config",
  "openfirewall-core",
  "openfirewall-http",
+ "openfirewall-openapi",
+ "openfirewall-responses",
+ "tempfile",
  "thiserror",
 ]
 
@@ -968,6 +990,7 @@ dependencies = [
  "bytes",
  "http",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "notify",
@@ -975,6 +998,7 @@ dependencies = [
  "openfirewall-core",
  "openfirewall-http",
  "openfirewall-policy",
+ "openfirewall-responses",
  "openfirewall-telemetry",
  "rustls",
  "thiserror",
@@ -984,6 +1008,19 @@ dependencies = [
  "tower-service",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "openfirewall-responses"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "openfirewall-config",
+ "openfirewall-core",
+ "proptest",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
