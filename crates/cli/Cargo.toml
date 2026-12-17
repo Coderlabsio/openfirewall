@@ -1,0 +1,25 @@
+[package]
+name = "openfirewall"
+description = "OpenFirewall: an allowlist application firewall that runs as a reverse proxy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "openfirewall"
+path = "src/main.rs"
+
+[dependencies]
+openfirewall-config.workspace = true
+openfirewall-proxy.workspace = true
+openfirewall-telemetry.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

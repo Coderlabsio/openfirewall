@@ -1,0 +1,11 @@
+version: 1
+sites:
+  - name: example-api
+    hosts: ["api.example.com"]
+    upstream: app
+    # tls: { cert_file: ../certs/api.example.com.pem, key_file: ../certs/api.example.com.key }
+
+  - name: example-tenants
+    hosts:
+      - { pattern: "*.example.com", exclude: ["www.example.com"] }
+    upstream: http://frontend:80

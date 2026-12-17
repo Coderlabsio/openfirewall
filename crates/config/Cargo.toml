@@ -1,0 +1,28 @@
+[package]
+name = "openfirewall-config"
+description = "OpenFirewall YAML configuration: model, loading, ${ENV}/${FILE} expansion, validation, JSON Schema."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openfirewall-core.workspace = true
+glob.workspace = true
+ipnet.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+# Reports the YAML field path (`sites[2].hosts[0]`) on type errors, which plain
+# `from_value` loses.
+serde_path_to_error = "0.1"
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

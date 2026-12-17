@@ -1,0 +1,43 @@
+# Example: topology C (an existing proxy terminates TLS and forwards to OpenFirewall).
+# Validate with: openfirewall check --config examples/config
+version: 1
+
+listeners:
+  - name: internal
+    bind: ["0.0.0.0:8080"]
+    tls: off                      # allowed on a public bind only because trusted_proxies is set
+  # Topology A/B: terminate TLS here; certificates come from each site's `tls`.
+  # - name: public
+  #   bind: ["0.0.0.0:443", "[::]:443"]
+  #   protocols: [h2, http/1.1]
+  #   tls: { min_version: "1.2" }
+
+client_ip:
+  trusted_proxies:
+    - cidr: 10.0.0.0/8            # the proxy in front
+    - cidr: 172.16.0.0/12         # docker networks
+    # - preset: cloudflare
+  sources: [x-forwarded-for]
+  on_untrusted: use_peer_addr
+
+upstreams:
+  app:
+    targets:
+      - url: "http://app:${ENV:APP_PORT}"
+    timeouts: { connect: 5s, response_headers: 60s, idle: 75s }
+    host_header: preserve
+
+defaults:
+  limits:
+    header_bytes: 16KiB
+    headers_count: 100
+    idle_timeout: 75s
+    handshake_timeout: 10s
+    max_connections: 10000
+
+logging:
+  format: json
+  level: info
+  decisions: all
+
+include: ["sites/*.yml"]

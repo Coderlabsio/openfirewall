@@ -1,0 +1,34 @@
+[package]
+name = "openfirewall-proxy"
+description = "OpenFirewall runtime: listeners, TLS/SNI, upstream forwarding, hot reload."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openfirewall-core.workspace = true
+openfirewall-config.workspace = true
+openfirewall-http.workspace = true
+openfirewall-policy.workspace = true
+openfirewall-telemetry.workspace = true
+arc-swap.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+notify.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tokio-util.workspace = true
+# The connector trait hyper-util's client is generic over.
+tower-service = "0.3"
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

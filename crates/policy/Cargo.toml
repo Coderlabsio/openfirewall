@@ -1,0 +1,19 @@
+[package]
+name = "openfirewall-policy"
+description = "Compiles OpenFirewall configuration into an immutable Snapshot and evaluates requests against it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openfirewall-core.workspace = true
+openfirewall-config.workspace = true
+openfirewall-http.workspace = true
+http.workspace = true
+ipnet.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

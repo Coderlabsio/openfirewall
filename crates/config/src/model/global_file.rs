@@ -1,0 +1,35 @@
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use super::{ClientIp, Defaults, Listener, Logging, Site, Upstream};
+
+/// The main file (`openfirewall.yml`).
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalFile {
+    /// Format version. Must be `1`.
+    pub version: u32,
+    /// Sockets to accept connections on.
+    #[serde(default)]
+    pub listeners: Vec<Listener>,
+    /// How to find the real client address behind CDNs and proxies.
+    #[serde(default)]
+    pub client_ip: ClientIp,
+    /// Named backends that sites can refer to.
+    #[serde(default)]
+    pub upstreams: BTreeMap<String, Upstream>,
+    /// Defaults for every site.
+    #[serde(default)]
+    pub defaults: Defaults,
+    /// Log output.
+    #[serde(default)]
+    pub logging: Logging,
+    /// Glob patterns of site files, relative to this file (`sites/*.yml`).
+    #[serde(default)]
+    pub include: Vec<String>,
+    /// Sites declared inline.
+    #[serde(default)]
+    pub sites: Vec<Site>,
+}
