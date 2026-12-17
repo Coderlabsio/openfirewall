@@ -89,3 +89,15 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         body,
     }
 }
+
+/// Writes raw bytes on a new connection and reads until the server closes it (or 2 s pass),
+/// for requests a well-behaved client refuses to build.
+pub async fn send_raw(addr: SocketAddr, bytes: &[u8]) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(bytes).await.unwrap();
+    let mut out = Vec::new();
+    let read = stream.read_to_end(&mut out);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), read).await;
+    String::from_utf8_lossy(&out).into_owned()
+}

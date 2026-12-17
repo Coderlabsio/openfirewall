@@ -11,7 +11,7 @@ fn config(backend: std::net::SocketAddr, host: &str) -> String {
     format!(
         "version: 1\nlisteners:\n  - {{ name: internal, bind: ['127.0.0.1:0'], tls: off }}\n\
          include: ['sites/*.yml']\n\
-         sites:\n  - {{ name: main, hosts: [{host}], upstream: 'http://{backend}' }}\n"
+         sites:\n  - {{ name: main, hosts: [{host}], upstream: 'http://{backend}', policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n"
     )
 }
 
@@ -32,7 +32,7 @@ async fn reload_applies_valid_and_rejects_invalid_config() {
     fixture.write(
         "sites/extra.yml",
         &format!(
-            "version: 1\nsites:\n  - {{ name: extra, hosts: [extra.test], upstream: 'http://{}' }}\n",
+            "version: 1\nsites:\n  - {{ name: extra, hosts: [extra.test], upstream: 'http://{}', policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n",
             backend.addr
         ),
     );
@@ -43,7 +43,7 @@ async fn reload_applies_valid_and_rejects_invalid_config() {
 
     fixture.write(
         "sites/extra.yml",
-        "version: 1\nsites:\n  - { name: dup, hosts: [new.test], upstream: x }\n",
+        "version: 1\nsites:\n  - { name: dup, hosts: [new.test], upstream: x, policy: { type: rules, rules: [{ name: all, match: { path_prefix: / }, action: allow }] } }\n",
     );
     assert!(server.reload().await.is_err());
     assert_eq!(

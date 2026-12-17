@@ -16,7 +16,7 @@ listeners:
 upstreams:
   app: {{ targets: [{{ url: "http://{backend}" }}] }}
 sites:
-  - {{ name: api, hosts: [api.test], upstream: app }}
+  - {{ name: api, hosts: [api.test], upstream: app, policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}
 "#
     )
 }

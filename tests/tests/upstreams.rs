@@ -18,7 +18,7 @@ async fn round_robin_and_host_header_upstream() {
     let (a, b) = (Backend::start("a").await, Backend::start("b").await);
     let fixture = Fixture::new(&format!(
         "{LISTENER}upstreams:\n  app:\n    targets: [{{ url: 'http://{}' }}, {{ url: 'http://{}' }}]\n    \
-         host_header: upstream\nsites:\n  - {{ name: api, hosts: [api.test], upstream: app }}\n",
+         host_header: upstream\nsites:\n  - {{ name: api, hosts: [api.test], upstream: app, policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n",
         a.addr, b.addr
     ));
     let server = fixture.start().await;
@@ -44,7 +44,7 @@ async fn unix_socket_target() {
     fixture.write(
         "openfirewall.yml",
         &format!(
-            "{LISTENER}sites:\n  - {{ name: api, hosts: [api.test], upstream: 'unix://{}' }}\n",
+            "{LISTENER}sites:\n  - {{ name: api, hosts: [api.test], upstream: 'unix://{}', policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n",
             socket.display()
         ),
     );
@@ -62,7 +62,7 @@ async fn unix_socket_target() {
 async fn unreachable_upstream_is_502() {
     let port = closed_port().await;
     let fixture = Fixture::new(&format!(
-        "{LISTENER}sites:\n  - {{ name: api, hosts: [api.test], upstream: 'http://{port}' }}\n"
+        "{LISTENER}sites:\n  - {{ name: api, hosts: [api.test], upstream: 'http://{port}', policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n"
     ));
     let server = fixture.start().await;
 

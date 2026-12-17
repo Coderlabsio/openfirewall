@@ -25,11 +25,13 @@ sites:
     hosts: [a.test]
     tls: {{ cert_file: certs/a.pem, key_file: certs/a.key }}
     upstream: "http://{backend}"
+    policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }}
   - name: b
     hosts: [b.test]
     tls: {{ cert_file: certs/b.pem, key_file: certs/b.key }}
     upstream: "http://{backend}"
-  - {{ name: plain, hosts: [plain.test], upstream: "http://{backend}" }}
+    policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }}
+  - {{ name: plain, hosts: [plain.test], upstream: "http://{backend}", policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}
 "#,
             backend = backend.addr
         ),
@@ -74,7 +76,8 @@ sites:
 async fn bad_certificate_fails_startup() {
     let fixture = Fixture::new(
         "version: 1\nlisteners: [{ name: public, bind: ['127.0.0.1:0'] }]\nsites:\n  - name: a\n    \
-         hosts: [a.test]\n    tls: { cert_file: missing.pem, key_file: missing.key }\n    upstream: http://127.0.0.1:1\n",
+         hosts: [a.test]\n    tls: { cert_file: missing.pem, key_file: missing.key }\n    upstream: http://127.0.0.1:1\n    \
+         policy: { type: rules, rules: [{ name: all, match: { path_prefix: / }, action: allow }] }\n",
     );
     let error = openfirewall_proxy::Server::start(&fixture.path("openfirewall.yml"))
         .await

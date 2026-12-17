@@ -18,7 +18,7 @@ client_ip:
   sources: [x-forwarded-for]
   on_untrusted: {on_untrusted}
 sites:
-  - {{ name: api, hosts: [api.test], upstream: "http://{backend}" }}
+  - {{ name: api, hosts: [api.test], upstream: "http://{backend}", policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}
 "#
     )
 }
@@ -64,7 +64,16 @@ async fn untrusted_peers_are_rejected_when_configured() {
     let server = fixture.start().await;
 
     let reply = send(addr(&server), request("GET", "/", &[("host", "api.test")])).await;
+    // Like every deny, `ip_denied` answers 404 unless responses say otherwise.
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
 
+    let forbidden = "responses: { by_class: { forbidden: { status: 403 } } }\n";
+    fixture.write(
+        "openfirewall.yml",
+        &format!("{}{forbidden}", config(backend.addr, "10.0.0.0/8", "reject")),
+    );
+    server.reload().await.unwrap();
+    let reply = send(addr(&server), request("GET", "/", &[("host", "api.test")])).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(backend.hits(), 0);
     server.shutdown(Duration::from_secs(1)).await;
