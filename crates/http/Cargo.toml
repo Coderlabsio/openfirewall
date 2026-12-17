@@ -1,6 +1,6 @@
 [package]
 name = "openfirewall-http"
-description = "Pure HTTP header handling for OpenFirewall: forwarding headers and hop-by-hop removal."
+description = "Pure HTTP request handling for OpenFirewall: normalization, anti-smuggling, forwarding headers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 http.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
