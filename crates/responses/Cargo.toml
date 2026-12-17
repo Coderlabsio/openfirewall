@@ -1,0 +1,22 @@
+[package]
+name = "openfirewall-responses"
+description = "OpenFirewall deny responses: status, headers and logic-free body templates."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+openfirewall-core.workspace = true
+openfirewall-config.workspace = true
+bytes.workspace = true
+http.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
