@@ -43,7 +43,7 @@ impl Operation {
         let pairs = parse_query(input.query.unwrap_or_default()).map_err(|_| Reason::ParamInvalid)?;
         let mut claimed = vec![false; pairs.len()];
         let captures = self.path.captures(input.segments);
-        let cookies = cookie_pairs(input.headers);
+        let cookies = cookie_pairs(input.headers).ok_or(Reason::ParamInvalid)?;
         let validation = &options.validation;
         // Exploded form objects with additional properties take every key nobody else
         // took, so they read the query last.

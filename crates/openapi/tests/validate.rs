@@ -33,6 +33,7 @@ paths:
         - $ref: '#/components/parameters/limit'
         - { name: tags, in: query, schema: { type: array, items: { type: string, enum: [a, b] } } }
         - { name: filter, in: query, style: deepObject, schema: { type: object, properties: { done: { type: boolean } }, additionalProperties: false } }
+        - { name: page, in: query, schema: { type: object, properties: { size: { type: integer } }, additionalProperties: false } }
         - { name: X-Trace, in: header, required: true, schema: { type: string, pattern: '^[0-9a-f]{4}$' } }
         - { name: theme, in: cookie, schema: { type: string, enum: [dark, light] } }
     post:
@@ -130,7 +131,9 @@ fn parameters_and_security() {
     let auth = ("authorization", "Bearer t0k");
     let trace = ("x-trace", "00ff");
     let reject = UnknownQueryParams::Reject;
-    let cases: [Case<'_>; 14] = [
+    // 256 cookies first, then a declared one with a value outside its enum.
+    let many_cookies = "c=1; ".repeat(256) + "theme=evil";
+    let cases: [Case<'_>; 18] = [
         (None, vec![auth, trace], Ok(None)),
         (
             Some("limit=10&tags=a&tags=b&filter[done]=true"),
@@ -142,6 +145,19 @@ fn parameters_and_security() {
         (Some("limit=1&limit=2"), vec![auth, trace], Err(ParamInvalid)),
         (Some("tags=c"), vec![auth, trace], Err(ParamInvalid)),
         (Some("filter[other]=1"), vec![auth, trace], Err(ParamInvalid)),
+        // Repeated object keys: frameworks disagree on which wins (parameter pollution).
+        (
+            Some("filter[done]=false&filter[done]=true"),
+            vec![auth, trace],
+            Err(ParamInvalid),
+        ),
+        (Some("size=1&size=2"), vec![auth, trace], Err(ParamInvalid)),
+        (Some("size=1"), vec![auth, trace], Ok(None)),
+        (
+            None,
+            vec![auth, trace, ("cookie", many_cookies.as_str())],
+            Err(ParamInvalid),
+        ),
         (Some("debug=1"), vec![auth, trace], Err(ParamUnknown)),
         (Some("limit=%zz"), vec![auth, trace], Err(ParamInvalid)),
         (None, vec![auth], Err(ParamInvalid)),
