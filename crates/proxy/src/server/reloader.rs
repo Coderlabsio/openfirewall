@@ -70,7 +70,9 @@ impl Reloader {
             tracing::warn!("listeners, logging and max_connections changes take effect after a restart");
         }
         let sites = runtime.snapshot.sites.len();
-        self.inner.shared.store(Arc::new(runtime));
+        let runtime = Arc::new(runtime);
+        crate::upstream::start_health_checks(&runtime);
+        self.inner.shared.store(runtime);
         tracing::info!(sites, "configuration reloaded");
         Ok(())
     }

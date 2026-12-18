@@ -36,7 +36,9 @@ impl Server {
     /// Nothing keeps running on error.
     pub async fn start(config_path: &Path) -> Result<Self, ProxyError> {
         let (config, runtime) = load(config_path.to_owned()).await?;
-        let shared: SharedRuntime = Arc::new(ArcSwap::from_pointee(runtime));
+        let runtime = Arc::new(runtime);
+        crate::upstream::start_health_checks(&runtime);
+        let shared: SharedRuntime = Arc::new(ArcSwap::new(runtime));
         let sockets = bind_all(&config.listeners, &shared).await?;
 
         let ctx = AcceptContext {

@@ -31,6 +31,14 @@ pub enum ProxyError {
         /// The TLS library error.
         source: rustls::Error,
     },
+    /// An upstream's TLS settings could not be loaded.
+    #[error("upstream {upstream:?}: {problem}")]
+    UpstreamTls {
+        /// The upstream.
+        upstream: String,
+        /// What is wrong.
+        problem: String,
+    },
     /// A listener address could not be bound.
     #[error("listener {listener:?}: cannot bind {addr}: {source}")]
     Bind {

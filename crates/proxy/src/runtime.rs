@@ -31,7 +31,7 @@ impl Runtime {
     pub fn build(config: &Config) -> Result<Self, ProxyError> {
         let snapshot = compile(config)?;
         let certs = CertStore::load(&snapshot)?;
-        let clients = UpstreamClients::new(&snapshot);
+        let clients = UpstreamClients::new(&snapshot)?;
         Ok(Self {
             snapshot,
             certs,

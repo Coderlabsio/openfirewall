@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use http::header::{CONNECTION, HeaderName, HeaderValue};
 use http::{Request, Response};
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use openfirewall_config::model::LogDecisions;
 use openfirewall_core::{Decision, Reason};
 use openfirewall_http::closes_connection;
-use openfirewall_policy::{RequestHead, Verdict};
+use openfirewall_policy::{BodyHint, RequestHead, Verdict};
 use openfirewall_telemetry::AccessLog;
 
 use super::ConnInfo;
@@ -41,6 +41,11 @@ pub(crate) async fn handle(
         version: request.version(),
         headers: request.headers(),
         sni: conn.sni.as_deref(),
+        body: BodyHint {
+            empty: request.body().is_end_stream(),
+            length: request.body().size_hint().exact(),
+        },
+        now: started,
     });
     let close = closes_connection(request.version(), request.headers());
     let host = summary.authority.as_deref().unwrap_or_default();
@@ -49,15 +54,14 @@ pub(crate) async fn handle(
             let ctx = ForwardContext {
                 runtime: &runtime,
                 site,
-                decision,
-                client: verdict.client,
+                verdict: &verdict,
                 conn: &conn,
                 request_id: &request_id,
                 authority: host,
             };
             forward(request, &ctx).await
         }
-        (decision, site) => denied(&runtime, decision, site, &request_id, host),
+        (decision, site) => denied(&runtime, decision, site, &request_id, host, verdict.retry_after),
     };
 
     let log = LogContext {
@@ -81,6 +85,10 @@ fn finish(
         log.emit(&outcome, runtime, started.elapsed());
     }
     let mut response = outcome.response;
+    runtime
+        .snapshot
+        .response_headers(log.verdict.site)
+        .apply(response.headers_mut());
     if let Ok(value) = HeaderValue::from_str(log.request_id) {
         response.headers_mut().insert(X_REQUEST_ID.clone(), value);
     }
@@ -98,12 +106,14 @@ fn denied<'a>(
     site: Option<usize>,
     request_id: &str,
     host: &str,
+    retry_after: Option<u64>,
 ) -> Outcome<'a> {
     let reason = decision.reason().unwrap_or(Reason::HostUnknown);
     let ctx = DenyContext {
         site,
         request_id,
         host,
+        retry_after,
     };
     Outcome::denied(reason, deny_response(&runtime.snapshot, reason, &ctx))
 }
