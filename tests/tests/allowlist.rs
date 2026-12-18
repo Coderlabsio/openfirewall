@@ -14,7 +14,11 @@ paths:
   /todos:
     get: { operationId: listTodos }
   /todos/{id}:
-    get: { operationId: getTodo }
+    get:
+      operationId: getTodo
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: expand, in: query, schema: { type: integer } }
 ";
 
 fn config(backend: std::net::SocketAddr) -> String {

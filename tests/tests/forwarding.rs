@@ -111,3 +111,31 @@ async fn denies_unknown_hosts_and_upgrades_without_reaching_the_backend() {
 
     server.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn an_http10_upstream_answer_goes_out_as_http11() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await;
+        }
+    });
+    let fixture = openfirewall_integration::fixture::Fixture::new(&format!(
+        "version: 1\nlisteners:\n  - {{ name: internal, bind: [\"127.0.0.1:0\"], tls: off }}\nsites:\n  - {{ name: api, hosts: [api.test], upstream: 'http://{backend}', policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n"
+    ));
+    let server = fixture.start().await;
+    let answer = openfirewall_integration::client::send_raw(
+        openfirewall_integration::fixture::addr(&server),
+        b"GET / HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    server.shutdown(std::time::Duration::from_secs(1)).await;
+}

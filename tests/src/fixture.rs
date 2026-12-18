@@ -40,6 +40,11 @@ impl Fixture {
         cert.der().clone()
     }
 
+    /// Reads a file written into the fixture.
+    pub fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(name)).unwrap()
+    }
+
     pub async fn start(&self) -> Server {
         Server::start(&self.path("openfirewall.yml")).await.unwrap()
     }

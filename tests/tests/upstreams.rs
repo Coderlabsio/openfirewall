@@ -72,3 +72,48 @@ async fn unreachable_upstream_is_502() {
     assert!(reply.body.is_empty());
     server.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn h2c_upstream() {
+    let backend = Backend::start_h2c("h2").await;
+    let fixture = Fixture::new(&format!(
+        "{LISTENER}upstreams:\n  app:\n    targets: [{{ url: 'http://{}' }}]\n    protocol: http2\nsites:\n  - {{ name: api, hosts: [api.test], upstream: app, policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n",
+        backend.addr
+    ));
+    let server = fixture.start().await;
+
+    let reply = send(addr(&server), request("GET", "/x?y=1", &[("host", "api.test")])).await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.echo()["h2"], true);
+    assert_eq!(reply.echo()["uri"], "http://api.test/x?y=1");
+    server.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn https_upstream_is_verified_against_its_ca() {
+    let fixture = Fixture::new("");
+    fixture.write_cert("backend", "backend.internal");
+    let backend = Backend::start_tls("tls", &fixture.read("backend.pem"), &fixture.read("backend.key")).await;
+    let site = "sites:\n  - { name: api, hosts: [api.test], upstream: app, policy: { type: rules, rules: [{ name: all, match: { path_prefix: / }, action: allow }] } }\n";
+    let main = |server_name: &str| {
+        format!(
+            "{LISTENER}upstreams:\n  app:\n    targets: [{{ url: 'https://{}' }}]\n    tls: {{ ca_file: backend.pem, server_name: {server_name} }}\n{site}",
+            backend.addr
+        )
+    };
+    fixture.write("openfirewall.yml", &main("backend.internal"));
+    let server = fixture.start().await;
+    let reply = send(addr(&server), request("GET", "/x", &[("host", "api.test")])).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.echo()["backend"], "tls");
+    server.shutdown(Duration::from_secs(1)).await;
+
+    // A name the certificate does not carry: the handshake fails, nothing is sent.
+    fixture.write("openfirewall.yml", &main("other.internal"));
+    let server = fixture.start().await;
+    let reply = send(addr(&server), request("GET", "/x", &[("host", "api.test")])).await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(backend.hits(), 1);
+    server.shutdown(Duration::from_secs(1)).await;
+}

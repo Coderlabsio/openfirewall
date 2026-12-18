@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -37,16 +37,28 @@ impl Reply {
 }
 
 /// Builds a request with the given headers.
-pub fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request<Empty<Bytes>> {
+pub fn request(method: &str, path: &str, headers: &[(&str, &str)]) -> Request<Full<Bytes>> {
     let mut builder = Request::builder().method(method).uri(path);
     for (name, value) in headers {
         builder = builder.header(*name, *value);
     }
-    builder.body(Empty::new()).unwrap()
+    builder.body(Full::new(Bytes::new())).unwrap()
+}
+
+/// Builds a request with a body.
+pub fn request_with_body(
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: impl Into<Bytes>,
+) -> Request<Full<Bytes>> {
+    let mut request = request(method, path, headers);
+    *request.body_mut() = Full::new(body.into());
+    request
 }
 
 /// Sends over plain HTTP/1.1.
-pub async fn send(addr: SocketAddr, request: Request<Empty<Bytes>>) -> Reply {
+pub async fn send(addr: SocketAddr, request: Request<Full<Bytes>>) -> Reply {
     let stream = TcpStream::connect(addr).await.unwrap();
     exchange(stream, request).await
 }
@@ -56,7 +68,7 @@ pub async fn send_tls(
     addr: SocketAddr,
     server_name: &str,
     root: CertificateDer<'static>,
-    request: Request<Empty<Bytes>>,
+    request: Request<Full<Bytes>>,
 ) -> std::io::Result<Reply> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(root).unwrap();
@@ -75,7 +87,7 @@ pub async fn send_tls(
 
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
-    request: Request<Empty<Bytes>>,
+    request: Request<Full<Bytes>>,
 ) -> Reply {
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await.unwrap();
     tokio::spawn(connection);
