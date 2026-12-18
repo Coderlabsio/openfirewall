@@ -1,13 +1,14 @@
 use std::net::IpAddr;
 use std::path::Path;
+use std::time::Instant;
 
 use anyhow::{Context, bail};
 use http::header::{HOST, HeaderName, HeaderValue};
 use http::{HeaderMap, Method, Uri, Version};
 use openfirewall_config::Config;
 use openfirewall_config::values::HostPatternKind;
-use openfirewall_core::Decision;
-use openfirewall_policy::{RequestHead, Snapshot, Verdict, compile};
+use openfirewall_core::{Decision, Mode};
+use openfirewall_policy::{BodyHint, RequestHead, Snapshot, Verdict, compile};
 use openfirewall_responses::{RenderContext, RenderedResponse};
 
 /// Request id shown in rendered deny pages.
@@ -20,6 +21,7 @@ pub(crate) struct TestRequest {
     pub(crate) site: Option<String>,
     pub(crate) peer: IpAddr,
     pub(crate) headers: Vec<String>,
+    pub(crate) body: Option<Vec<u8>>,
     pub(crate) method: String,
     pub(crate) target: String,
 }
@@ -50,7 +52,19 @@ pub(crate) fn test(config_path: &Path, request: &TestRequest) -> anyhow::Result<
         version: Version::HTTP_11,
         headers: &headers,
         sni,
+        body: request
+            .body
+            .as_ref()
+            .map_or_else(BodyHint::default, |body| BodyHint {
+                empty: false,
+                length: Some(body.len() as u64),
+            }),
+        now: Instant::now(),
     });
+    let mut verdict = verdict;
+    if let Some(body) = &request.body {
+        check_body(&mut verdict, body);
+    }
     if let Some(name) = &request.site {
         let chosen = verdict.site.and_then(|index| snapshot.sites.get(index));
         if chosen.is_some_and(|site| site.id.as_str() != name) {
@@ -67,6 +81,38 @@ pub(crate) fn test(config_path: &Path, request: &TestRequest) -> anyhow::Result<
     });
     print_response(&snapshot, &verdict, host.as_deref().unwrap_or_default());
     Ok(())
+}
+
+/// The body of `--data` or `--data-file`, if any.
+pub(crate) fn read_body(data: Option<String>, file: Option<&Path>) -> anyhow::Result<Option<Vec<u8>>> {
+    match (data, file) {
+        (Some(text), _) => Ok(Some(text.into_bytes())),
+        (None, Some(path)) => std::fs::read(path)
+            .map(Some)
+            .with_context(|| format!("cannot read {}", path.display())),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Runs the body through the same checks as the proxy, if the head was let through.
+fn check_body(verdict: &mut Verdict<'_>, body: &[u8]) {
+    if !verdict.decision.forwards() {
+        return;
+    }
+    let reason = {
+        let mut inspector = verdict.body.inspector();
+        body.chunks(16 * 1024)
+            .try_for_each(|chunk| inspector.feed(chunk))
+            .and_then(|()| inspector.finish())
+            .err()
+    };
+    if let (Some(reason), Decision::Allow) = (reason, verdict.decision) {
+        verdict.decision = if verdict.mode == Some(Mode::Monitor) {
+            Decision::WouldDeny(reason)
+        } else {
+            Decision::Deny(reason)
+        };
+    }
 }
 
 fn parse_headers(lines: &[String]) -> anyhow::Result<HeaderMap> {
@@ -122,6 +168,9 @@ fn print_verdict(snapshot: &Snapshot, verdict: &Verdict<'_>) {
     if let Some(route) = &verdict.route {
         println!("route      {}", route.describe());
     }
+    if let Some(query) = &verdict.query {
+        println!("query      forwarded as {query:?} (undeclared parameters stripped)");
+    }
 }
 
 fn print_response(snapshot: &Snapshot, verdict: &Verdict<'_>, host: &str) {
@@ -143,6 +192,7 @@ fn print_response(snapshot: &Snapshot, verdict: &Verdict<'_>, host: &str) {
             request_id: TEST_REQUEST_ID,
             host,
             timestamp: TEST_TIMESTAMP,
+            retry_after: verdict.retry_after,
         },
     );
     let label = if verdict.decision.forwards() {

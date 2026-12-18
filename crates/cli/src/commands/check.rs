@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use openfirewall_config::Config;
+use openfirewall_config::model::{Oversize, Policy, SecurityCheck};
 use openfirewall_core::Mode;
 use openfirewall_proxy::Runtime;
 
@@ -74,6 +75,37 @@ fn warnings(config: &Config) -> Vec<String> {
     if exposes.into_iter().any(|deny| deny.expose_reason) {
         warnings
             .push("a deny response sets expose_reason: clients can learn why they were denied".to_owned());
+    }
+    warnings.extend(phase2_warnings(config));
+    warnings
+}
+
+/// Upstream TLS and body checking switched off.
+fn phase2_warnings(config: &Config) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (name, upstream) in &config.upstreams {
+        if !upstream.tls.verify {
+            warnings.push(format!(
+                "upstream {name:?} sets tls.verify: false: its certificate is not checked"
+            ));
+        }
+    }
+    for site in &config.sites {
+        let Policy::Api { openapi: api, .. } = &site.policy else {
+            continue;
+        };
+        if api.validate.request_body.oversize == Oversize::PassUnvalidated {
+            warnings.push(format!(
+                "site {:?} sets oversize: pass_unvalidated: JSON bodies over json_max_bytes reach the upstream unchecked",
+                site.name
+            ));
+        }
+        if api.security == SecurityCheck::Off {
+            warnings.push(format!(
+                "site {:?} does not check that credentials are present",
+                site.name
+            ));
+        }
     }
     warnings
 }

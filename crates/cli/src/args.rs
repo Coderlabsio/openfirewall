@@ -47,6 +47,12 @@ pub(crate) enum Command {
         /// Request header, `Name: value`. Repeatable.
         #[arg(short = 'H', long = "header")]
         headers: Vec<String>,
+        /// Request body, checked like the proxy checks it.
+        #[arg(short = 'd', long, conflicts_with = "data_file")]
+        data: Option<String>,
+        /// Request body read from a file.
+        #[arg(long)]
+        data_file: Option<std::path::PathBuf>,
         /// Request method.
         method: String,
         /// Path and query (`/users/1?x=y`) or absolute URL (`https://api.example.com/users/1`).

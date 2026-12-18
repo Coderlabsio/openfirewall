@@ -22,18 +22,23 @@ fn main() -> ExitCode {
             site,
             peer,
             headers,
+            data,
+            data_file,
             method,
             target,
-        } => commands::test(
-            &config_path,
-            &commands::TestRequest {
-                site,
-                peer,
-                headers,
-                method,
-                target,
-            },
-        ),
+        } => commands::read_body(data, data_file.as_deref()).and_then(|body| {
+            commands::test(
+                &config_path,
+                &commands::TestRequest {
+                    site,
+                    peer,
+                    headers,
+                    body,
+                    method,
+                    target,
+                },
+            )
+        }),
         Command::Schema { file } => commands::schema(file),
     };
     match result {
