@@ -13,7 +13,10 @@ paths:
       security: [{ bearer: [] }]           # checked for presence: Authorization: Bearer <token>
       x-openfirewall:                      # per operation; on the path item it applies to all its operations
         limits: { body_bytes: 16KiB, request_timeout: 10s }
-        rate_limit: { key: [client_ip, "header:authorization"], rate: 10/min, burst: 5 }
+        # Key on client_ip. Security is checked for presence only, so a `header:authorization` key
+        # would give every made-up token its own bucket: header keys are safe only for headers
+        # the client cannot vary freely.
+        rate_limit: { key: client_ip, rate: 10/min, burst: 5 }
         mode: enforce                      # or monitor, e.g. while rolling out a new operation
         buffer: stream                     # stream (default) | full: check the whole body before forwarding
       requestBody:

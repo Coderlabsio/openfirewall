@@ -143,11 +143,13 @@ docker compose down
 ### `api-hardening/`: validation, rate limits and failover
 
 ```
-curl ──► OpenFirewall :8080 ──► todo-api replica 1 (first_healthy)
-                           └──► todo-api replica 2 (when replica 1 fails its health check)
+curl ──► nginx :8080 (edge) ──► OpenFirewall ──► todo-api replica 1 (first_healthy)
+                                             └──► todo-api replica 2 (when replica 1 fails its health check)
 ```
 
-The todo API spec enforced down to the body. Deny pages show the reason here
+The todo API spec enforced down to the body. OpenFirewall trusts only the edge proxy and keys the
+rate limit on the client address it appended, so a spoofed `X-Forwarded-For` cannot open a fresh
+bucket. Deny pages show the reason here
 (`expose_reason: true`) so you can see each check; keep that off in production.
 
 ```sh
@@ -162,6 +164,7 @@ curl -H "$H" 'localhost:8080/todos?debug=1'                                     
 curl -i -H "$H" localhost:8080/docs                                                  # 404, fastapi preset
 for i in $(seq 12); do curl -s -o /dev/null -w '%{http_code} ' -H "$H" -H "$J" -d '{"title":"x"}' localhost:8080/todos; done
                                                     # 201 ×10 (burst), then 429 with Retry-After
+                                                    # (also with a different X-Forwarded-For each time)
 
 docker compose stop api-1                           # after ~4 s the health check takes it out
 curl -si -H "$H" localhost:8080/health | grep -i x-replica   # api-2

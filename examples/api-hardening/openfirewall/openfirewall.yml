@@ -5,15 +5,14 @@ listeners:
     bind: ["0.0.0.0:8080"]
     tls: off
 
-# Docker publishes port 8080 through its own gateway, so every request arrives from a private
-# address. Trusting those ranges lets plain HTTP listen here; in production put TLS here or
-# list only your real proxy (see examples/behind-proxy and examples/tls-edge).
+# Only the edge proxy is trusted, and the client IP is the rightmost hop it did not add
+# itself. A spoofed X-Forwarded-For only adds hops to the left, so it cannot change the
+# rate-limit key. Anything else reaching port 8080 directly is refused (403).
 client_ip:
   trusted_proxies:
-    - cidr: 172.16.0.0/12
-    - cidr: 192.168.0.0/16
+    - cidr: 172.31.0.10/32
   sources: [x-forwarded-for]
-  on_untrusted: use_peer_addr
+  on_untrusted: reject
 
 upstreams:
   todo:
