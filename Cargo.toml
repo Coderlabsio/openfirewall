@@ -22,6 +22,8 @@ openfirewall-proxy = { path = "crates/proxy" }
 
 # pure
 arc-swap = "1"
+# Default features fetch remote and file `$ref`s; OpenFirewall resolves refs itself.
+jsonschema = { version = "0.66", default-features = false }
 bytes = "1"
 glob = "0.3"
 http = "1"
@@ -40,6 +42,8 @@ hyper = { version = "1", features = ["http1", "http2", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "client-legacy", "http1", "http2"] }
 notify = "8"
 rustls = "0.23"
+# System CA store for https upstreams without `tls.ca_file`.
+rustls-native-certs = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "signal", "sync", "fs"] }
 tokio-rustls = "0.26"
 tokio-util = { version = "0.7", features = ["rt"] }
