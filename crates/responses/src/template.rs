@@ -92,6 +92,7 @@ fn value_of(variable: Variable, values: &Values<'_>) -> String {
         Variable::Timestamp => context.timestamp.to_owned(),
         Variable::Reason => reason(context.reason.as_str()),
         Variable::ReasonClass => reason(context.reason.class().as_str()),
+        Variable::RetryAfter => context.retry_after.map_or_default(|secs| secs.to_string()),
     }
 }
 
@@ -110,6 +111,7 @@ mod tests {
             request_id: "r-1",
             host: "<x>.test",
             timestamp: "T",
+            retry_after: None,
         };
         template.render(&Values {
             context: &context,

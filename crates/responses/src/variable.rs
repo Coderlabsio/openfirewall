@@ -8,6 +8,8 @@ pub(crate) enum Variable {
     Timestamp,
     Reason,
     ReasonClass,
+    /// Seconds until a rate-limited client may retry; empty otherwise.
+    RetryAfter,
 }
 
 impl Variable {
@@ -20,6 +22,7 @@ impl Variable {
             "timestamp" => Self::Timestamp,
             "reason" => Self::Reason,
             "reason_class" => Self::ReasonClass,
+            "retry_after" => Self::RetryAfter,
             _ => return None,
         })
     }

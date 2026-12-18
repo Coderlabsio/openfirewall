@@ -12,6 +12,8 @@ pub struct RenderContext<'a> {
     pub host: &'a str,
     /// When the request was denied, as the caller formats it.
     pub timestamp: &'a str,
+    /// Seconds until a rate-limited client may retry.
+    pub retry_after: Option<u64>,
 }
 
 /// [`RenderContext`] plus what the chosen response adds.

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use http::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
 use http::{HeaderMap, StatusCode};
 use openfirewall_config::model::{DenyResponse, Responses, SiteResponses};
 use openfirewall_core::ReasonClass;
@@ -89,6 +89,12 @@ impl DenyPolicy {
                 Bytes::from(template.render(&values))
             }
         };
+        // RFC 6585 §4 and RFC 9110 §10.2.3.
+        if matches!(deny.status.as_u16(), 429 | 503)
+            && let Some(secs) = context.retry_after
+        {
+            headers.insert(RETRY_AFTER, HeaderValue::from(secs));
+        }
         RenderedResponse {
             status: deny.status,
             headers,
@@ -164,6 +170,7 @@ mod tests {
             request_id: "r",
             host: "h.test",
             timestamp: "t",
+            retry_after: None,
         }
     }
 
