@@ -10,7 +10,15 @@ listeners:
   # - name: public
   #   bind: ["0.0.0.0:443", "[::]:443"]
   #   protocols: [h2, http/1.1]
-  #   tls: { min_version: "1.2" }
+  #   tls:
+  #     min_version: "1.2"
+  #     # mTLS: off | optional (sites gate with `require_client_cert`) | required
+  #     client_auth: { mode: optional, ca_file: certs/origin-pull-ca.pem }
+  # Behind an L4 load balancer: every connection starts with a PROXY protocol header
+  # (v1 or v2), accepted only from client_ip.trusted_proxies.
+  # - name: lb
+  #   bind: ["0.0.0.0:8443"]
+  #   proxy_protocol: true
 
 client_ip:
   trusted_proxies:
@@ -24,7 +32,12 @@ upstreams:
   app:
     targets:
       - url: "http://app:${ENV:APP_PORT}"
-    timeouts: { connect: 5s, response_headers: 60s, idle: 75s }
+    timeouts:
+      connect: 5s
+      response_headers: 60s
+      idle: 75s                   # pooled connections
+      response_idle: 60s          # longest pause in a streamed response body; then it is cut
+      event_stream_idle: 5m       # the same for text/event-stream (SSE): send heartbeats
     host_header: preserve
     protocol: http1               # http1 | http2 (h2c on http://, ALPN h2 on https://)
     balance: round_robin          # round_robin | first_healthy
@@ -51,15 +64,22 @@ defaults:
 
 # Deny responses. Default for every deny: 404 with an empty body, so a client cannot tell
 # an undeclared path from a forbidden one. Precedence: site by_class > global by_class >
-# site deny > global deny. Unknown hosts (421), suspected smuggling (400 + close) and
-# upstream failures (502/504) are fixed.
+# site deny > global deny. Unknown hosts (421) and suspected smuggling (400 + close) are
+# fixed. upstream_error (default 502/504) and maintenance (default 503) change only with a
+# by_class entry: the catch-all deny never makes an outage look like a missing page.
 responses:
   templates:                      # {{status}} {{status_text}} {{request_id}} {{host}} {{timestamp}}
     html: { file: pages/deny.html, content_type: "text/html; charset=utf-8" }
     json: { file: pages/deny.json, content_type: application/json }
   deny: { status: 404, template: html }
-  by_class:                       # not_declared | invalid_request | too_large | unauthorized | forbidden | rate_limited | upstream_error
+  by_class:                       # not_declared | invalid_request | too_large | unauthorized | forbidden | rate_limited | upstream_error | maintenance
     forbidden: { status: 403, headers: { Cache-Control: no-store } }
+    # upstream_error: { status: 503, template: html }
+
+certificates:
+  expiry_warning: 14d             # logged at load, on reload and every 6 h; also a metric
+
+admin: { bind: "127.0.0.1:9900" }  # /metrics (Prometheus), /health, /ready. No auth: keep it internal
 
 logging:
   format: json

@@ -61,3 +61,50 @@ sites:
       type: rules
       rules:
         - { name: github, match: { path: /github, methods: [POST] }, action: allow }
+
+  # ── Server-rendered app: declared pages and forms, plus an OpenAPI part ────
+  - name: example-shop
+    hosts: ["shop.example.com"]
+    upstream: app
+    policy:
+      type: web
+      openapi:                    # optional; checked before routes
+        spec: ../specs/example-api.openapi.yml
+        servers: { override: /api }
+      routes:                     # first match wins; GET also allows HEAD
+        - { path: / }
+        - { path: "/products/{slug}", params: { slug: "[a-z0-9-]{1,80}" } }   # linear-time regex
+        - path: /contact
+          methods: [GET, POST]
+          body: { content_types: [application/x-www-form-urlencoded], max: 64KiB }
+        - { path_prefix: /assets/ }
+    # Maintenance: everyone but allow_ips gets the maintenance response (503 + Retry-After).
+    maintenance: { enabled: false, allow_ips: [203.0.113.10/32], retry_after: 10m }
+
+  # ── WordPress: pages pass; xmlrpc.php, PHP in uploads, ?author=, REST writes don't ─
+  - name: example-blog
+    hosts: ["blog.example.com"]
+    upstream: http://wordpress:80
+    policy:
+      type: cms
+      preset: wordpress
+      admin:                      # /wp-admin/ and /wp-login.php (admin-ajax.php stays public)
+        allow_ips: [203.0.113.0/24]
+        rate_limit: { key: client_ip, rate: 10/min, burst: 5 }
+      rest_api:
+        allowed_namespaces: [wp/v2, oembed/1.0]   # others (plugins) are 404
+        anonymous_methods: [GET, HEAD]             # writes need credentials; /wp/v2/users always does
+
+  # ── Internal tool: everything passes, after the gates ─────────────────────
+  - name: example-grafana
+    hosts: ["grafana.internal.example.com"]
+    upstream: http://grafana:3000
+    policy:
+      type: passthrough           # refused by check without a gate covering every path
+      pre_rules:                  # checked first, in every mode (even monitor)
+        - name: vpn-only
+          match: { client_ip_not_in: [10.8.0.0/16] }
+          action: deny
+        - name: edge-secret       # or `require_client_cert: true` with listener client_auth
+          require_header: { name: X-Edge-Secret, equals: "${ENV:EDGE_SECRET}" }
+          strip_after_check: true # never forwarded upstream

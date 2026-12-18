@@ -15,6 +15,7 @@ mod multipart;
 mod multipart_headers;
 mod normalized_path;
 mod proto;
+mod proxy_header;
 mod query;
 mod request_authority;
 mod single_ip;
@@ -32,6 +33,10 @@ pub use multipart::{MultipartError, MultipartEvent, MultipartScanner};
 pub use multipart_headers::PartHeaders;
 pub use normalized_path::{NormalizedPath, NotCanonical};
 pub use proto::Proto;
+pub use proxy_header::{
+    PROXY_V1_MAX, PROXY_V2_MAX_BODY, PROXY_V2_SIGNATURE, ProxyHeaderError, parse_proxy_v1, parse_proxy_v2,
+    proxy_v2_body_len,
+};
 pub use query::{MAX_QUERY_PAIRS, QueryError, QueryPair, form_decode, parse_query};
 pub use request_authority::{AuthorityError, request_authority};
 pub use single_ip::single_ip_header;

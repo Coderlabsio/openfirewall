@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::model::{ClientIp, Defaults, Listener, Logging, Responses, Site, Upstream};
+use crate::model::{Admin, Certificates, ClientIp, Defaults, Listener, Logging, Responses, Site, Upstream};
 
 /// The complete configuration: the main file merged with its included site files,
 /// with `${ENV:…}`/`${FILE:…}` expanded and relative paths made absolute.
@@ -19,6 +19,10 @@ pub struct Config {
     pub responses: Responses,
     /// Log output.
     pub logging: Logging,
+    /// Certificate expiry warnings.
+    pub certificates: Certificates,
+    /// Metrics and health endpoint.
+    pub admin: Option<Admin>,
     /// All sites, main file first, then included files in path order.
     pub sites: Vec<Site>,
     /// Every file read to build this config, for change watching.

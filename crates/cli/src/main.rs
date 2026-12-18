@@ -40,6 +40,19 @@ fn main() -> ExitCode {
             )
         }),
         Command::Schema { file } => commands::schema(file),
+        Command::Init {
+            dir,
+            kind,
+            host,
+            upstream,
+            openapi,
+        } => commands::init(&commands::InitOptions {
+            dir: &dir,
+            kind,
+            host: &host,
+            upstream: &upstream,
+            openapi: openapi.as_deref(),
+        }),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

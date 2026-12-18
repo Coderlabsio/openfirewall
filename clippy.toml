@@ -1,4 +1,4 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
-doc-valid-idents = ["OpenFirewall", "OpenAPI", "HTTP/1.1", "HTTP/2", "IPv4", "IPv6", ".."]
+doc-valid-idents = ["OpenFirewall", "OpenAPI", "WordPress", "HTTP/1.1", "HTTP/2", "IPv4", "IPv6", ".."]

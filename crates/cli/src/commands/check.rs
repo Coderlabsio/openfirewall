@@ -77,6 +77,7 @@ fn warnings(config: &Config) -> Vec<String> {
             .push("a deny response sets expose_reason: clients can learn why they were denied".to_owned());
     }
     warnings.extend(phase2_warnings(config));
+    warnings.extend(edge_warnings(config));
     warnings
 }
 
@@ -103,6 +104,46 @@ fn phase2_warnings(config: &Config) -> Vec<String> {
         if api.security == SecurityCheck::Off {
             warnings.push(format!(
                 "site {:?} does not check that credentials are present",
+                site.name
+            ));
+        }
+    }
+    warnings
+}
+
+/// Admin port exposure and client certificate gates that can never pass.
+fn edge_warnings(config: &Config) -> Vec<String> {
+    use openfirewall_config::model::ClientAuthMode;
+    let mut warnings = Vec::new();
+    if let Some(admin) = config.admin {
+        let ip = admin.bind.ip();
+        let internal = ip.is_loopback()
+            || match ip {
+                std::net::IpAddr::V4(v4) => v4.is_private(),
+                std::net::IpAddr::V6(v6) => v6.is_unique_local(),
+            };
+        if !internal {
+            warnings.push(format!(
+                "admin binds {}: /metrics has no authentication, bind it to a loopback or internal address",
+                admin.bind
+            ));
+        }
+    }
+    let asks_certs = config.listeners.iter().any(|listener| {
+        listener
+            .tls
+            .settings()
+            .is_some_and(|tls| tls.client_auth.mode != ClientAuthMode::Off)
+    });
+    for site in &config.sites {
+        let gated = site
+            .policy
+            .pre_rules()
+            .iter()
+            .any(|gate| gate.require_client_cert);
+        if gated && !asks_certs {
+            warnings.push(format!(
+                "site {:?} has a require_client_cert gate, but no listener sets tls.client_auth: it denies every request",
                 site.name
             ));
         }

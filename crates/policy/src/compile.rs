@@ -73,6 +73,7 @@ fn compile_site(
         policy: SitePolicy::compile(site)?,
         deny: DenyPolicy::compile(&config.responses, &site.responses, templates, &site.name)?,
         response_headers: ResponseHeaderRules::new(&config.defaults.response_headers, &site.response_headers),
+        maintenance: site.maintenance.enabled.then(|| site.maintenance.clone()),
     })
 }
 

@@ -1168,6 +1168,7 @@ dependencies = [
  "openfirewall-http",
  "openfirewall-openapi",
  "openfirewall-responses",
+ "regex",
  "tempfile",
  "thiserror",
 ]
@@ -1190,6 +1191,7 @@ dependencies = [
  "openfirewall-policy",
  "openfirewall-responses",
  "openfirewall-telemetry",
+ "rcgen",
  "rustls",
  "rustls-native-certs",
  "thiserror",

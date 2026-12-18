@@ -37,8 +37,8 @@ impl Snapshot {
     /// The response for a request OpenFirewall answers itself.
     ///
     /// Protocol-level refusals are fixed and empty (PLAN §8): an unknown host gets `421`,
-    /// suspected smuggling `400` and the connection is closed, upstream failures `502`/`504`.
-    /// Every other reason uses the site's (or the global) deny responses.
+    /// suspected smuggling `400` and the connection is closed. Every other reason uses the
+    /// site's (or the global) responses; upstream failures default to `502`/`504`.
     #[must_use]
     pub fn respond(&self, site: Option<usize>, context: &RenderContext<'_>) -> RenderedResponse {
         let fixed = |status: StatusCode| RenderedResponse {
@@ -56,8 +56,6 @@ impl Snapshot {
                     .insert(CONNECTION, HeaderValue::from_static("close"));
                 response
             }
-            Reason::UpstreamUnavailable => fixed(StatusCode::BAD_GATEWAY),
-            Reason::UpstreamTimeout => fixed(StatusCode::GATEWAY_TIMEOUT),
             _ => {
                 let policy = site
                     .and_then(|index| self.sites.get(index))

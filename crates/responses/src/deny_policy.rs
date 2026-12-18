@@ -4,7 +4,7 @@ use bytes::Bytes;
 use http::header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER};
 use http::{HeaderMap, StatusCode};
 use openfirewall_config::model::{DenyResponse, Responses, SiteResponses};
-use openfirewall_core::ReasonClass;
+use openfirewall_core::{Reason, ReasonClass};
 
 use crate::render_context::Values;
 use crate::{RenderContext, RenderedResponse, ResponsesError, Template, Templates};
@@ -15,10 +15,13 @@ use crate::{RenderContext, RenderedResponse, ResponsesError, Template, Templates
 /// site's `deny`, the global `deny`, then `404` with an empty body. A class setting wins
 /// over a catch-all at any level, so e.g. a global `rate_limited: 429` still applies to a
 /// site that only changes its default page.
+///
+/// `upstream_error` and `maintenance` are not denials: only a `by_class` entry changes them.
+/// Without one they get an empty `502`/`504` (by reason) and `503`, never the catch-all.
 #[derive(Debug, Clone)]
 pub struct DenyPolicy {
-    /// Indexed like [`ReasonClass::ALL`].
-    by_class: Vec<CompiledDeny>,
+    /// Indexed like [`ReasonClass::ALL`]; `None` for the fixed answer.
+    by_class: Vec<Option<CompiledDeny>>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,15 +48,21 @@ impl DenyPolicy {
         let by_class = ReasonClass::ALL
             .iter()
             .map(|class| {
-                let chosen = site
-                    .by_class
-                    .get(class)
-                    .or_else(|| global.by_class.get(class))
-                    .or(site.deny.as_ref())
-                    .or(global.deny.as_ref())
-                    .unwrap_or(&default);
+                let explicit = site.by_class.get(class).or_else(|| global.by_class.get(class));
+                let chosen = if is_operational(*class) {
+                    explicit
+                } else {
+                    Some(
+                        explicit
+                            .or(site.deny.as_ref())
+                            .or(global.deny.as_ref())
+                            .unwrap_or(&default),
+                    )
+                };
                 let scope = format!("site {site_name:?} responses for {}", class.as_str());
-                compile_one(chosen, templates, &scope)
+                chosen
+                    .map(|deny| compile_one(deny, templates, &scope))
+                    .transpose()
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { by_class })
@@ -63,16 +72,24 @@ impl DenyPolicy {
     #[must_use]
     pub fn status(&self, class: ReasonClass) -> StatusCode {
         self.for_class(class)
-            .map_or(StatusCode::NOT_FOUND, |deny| deny.status)
+            .map_or_else(|| fixed_status(class, None), |deny| deny.status)
     }
 
     /// Renders the response for a denied request.
     #[must_use]
     pub fn render(&self, context: &RenderContext<'_>) -> RenderedResponse {
         let Some(deny) = self.for_class(context.reason.class()) else {
+            let status = fixed_status(context.reason.class(), Some(context.reason));
+            let mut headers = HeaderMap::new();
+            if let Some(secs) = context
+                .retry_after
+                .filter(|_| status == StatusCode::SERVICE_UNAVAILABLE)
+            {
+                headers.insert(RETRY_AFTER, HeaderValue::from(secs));
+            }
             return RenderedResponse {
-                status: StatusCode::NOT_FOUND,
-                headers: HeaderMap::new(),
+                status,
+                headers,
                 body: Bytes::new(),
             };
         };
@@ -104,7 +121,23 @@ impl DenyPolicy {
 
     fn for_class(&self, class: ReasonClass) -> Option<&CompiledDeny> {
         let index = ReasonClass::ALL.iter().position(|c| *c == class)?;
-        self.by_class.get(index)
+        self.by_class.get(index)?.as_ref()
+    }
+}
+
+/// Classes about the service rather than the request: the catch-all `deny` (often a `404`)
+/// would misreport an outage as a missing page.
+fn is_operational(class: ReasonClass) -> bool {
+    matches!(class, ReasonClass::UpstreamError | ReasonClass::Maintenance)
+}
+
+/// The answer when nothing is configured for a class.
+fn fixed_status(class: ReasonClass, reason: Option<Reason>) -> StatusCode {
+    match (class, reason) {
+        (ReasonClass::Maintenance, _) => StatusCode::SERVICE_UNAVAILABLE,
+        (_, Some(Reason::UpstreamTimeout)) => StatusCode::GATEWAY_TIMEOUT,
+        (ReasonClass::UpstreamError, _) => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::NOT_FOUND,
     }
 }
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use super::{ClientIp, Defaults, Listener, Logging, Responses, Site, Upstream};
+use super::{Admin, Certificates, ClientIp, Defaults, Listener, Logging, Responses, Site, Upstream};
 
 /// The main file (`openfirewall.yml`).
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -29,6 +29,12 @@ pub struct GlobalFile {
     /// Log output.
     #[serde(default)]
     pub logging: Logging,
+    /// Certificate expiry warnings.
+    #[serde(default)]
+    pub certificates: Certificates,
+    /// Metrics and health endpoint.
+    #[serde(default)]
+    pub admin: Option<Admin>,
     /// Glob patterns of site files, relative to this file (`sites/*.yml`).
     #[serde(default)]
     pub include: Vec<String>,

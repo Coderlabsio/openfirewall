@@ -2,6 +2,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use super::cert_expiry::not_after;
 
 use openfirewall_config::model::SiteTls;
 use openfirewall_policy::{CompiledSite, Snapshot};
@@ -19,6 +22,8 @@ const MAX_PEM_BYTES: u64 = 1024 * 1024;
 #[derive(Debug)]
 pub(crate) struct CertStore {
     by_site: Vec<Option<Arc<CertifiedKey>>>,
+    /// The leaf certificate's `notAfter`, by site name.
+    expiry: Vec<(String, SystemTime)>,
 }
 
 impl CertStore {
@@ -34,8 +39,37 @@ impl CertStore {
                     .map(|tls| load_pair(site, tls, &provider).map(Arc::new))
                     .transpose()
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Self { by_site })
+            .collect::<Result<Vec<_>, _>>()?;
+        let expiry = snapshot
+            .sites
+            .iter()
+            .zip(&by_site)
+            .filter_map(|(site, key)| {
+                let leaf = key.as_ref()?.end_entity_cert().ok()?;
+                Some((site.id.to_string(), not_after(leaf)?))
+            })
+            .collect();
+        Ok(Self { by_site, expiry })
+    }
+
+    /// Logs certificates that expired or expire within `warning`.
+    pub(crate) fn warn_expiring(&self, warning: Duration, now: SystemTime) {
+        for (site, end) in &self.expiry {
+            match end.duration_since(now) {
+                Err(_) => tracing::error!(site = %site, "TLS certificate has expired"),
+                Ok(left) if left <= warning => tracing::warn!(
+                    site = %site,
+                    days_left = left.as_secs() / 86_400,
+                    "TLS certificate expires soon"
+                ),
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// Seconds until each site's certificate expires (negative once expired), for metrics.
+    pub(crate) fn expiry(&self) -> &[(String, SystemTime)] {
+        &self.expiry
     }
 
     pub(crate) fn get(&self, site: usize) -> Option<Arc<CertifiedKey>> {

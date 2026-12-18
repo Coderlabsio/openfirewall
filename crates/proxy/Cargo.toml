@@ -34,5 +34,8 @@ tower-service = "0.3"
 tracing.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+rcgen.workspace = true
+
 [lints]
 workspace = true

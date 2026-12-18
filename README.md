@@ -11,10 +11,13 @@ It ships as a single static binary and as a small Docker image, with the same CL
 | Area | Behaviour |
 |---|---|
 | Config | `openfirewall.yml` plus `include` globs of site files. `${ENV:NAME}` and `${FILE:path}` are expanded after YAML parsing. Unknown fields are rejected, and every rule violation is reported at once. A JSON Schema comes from `openfirewall schema`. |
-| Listeners | TLS (rustls; SNI selects each site's certificate; ALPN h2 and http/1.1; minimum TLS 1.2 or 1.3) or plain HTTP. Plain HTTP on a public address is refused unless `client_ip.trusted_proxies` is set. |
+| Listeners | TLS (rustls; SNI selects each site's certificate; ALPN h2 and http/1.1; minimum TLS 1.2 or 1.3) or plain HTTP. Plain HTTP on a public address is refused unless `client_ip.trusted_proxies` is set. Client certificates (mTLS): `tls.client_auth: { mode: optional \| required, ca_file }`, e.g. a CDN's authenticated origin pulls. `proxy_protocol: true` reads a PROXY protocol v1/v2 header from a load balancer in `trusted_proxies` (others are disconnected); its source address is the client. |
+| Certificates | Reloaded when their files change. `certificates.expiry_warning` (default `14d`) logs certificates near expiry at load, on reload and every 6 hours, and the expiry is a metric. |
 | Client IP | `trusted_proxies` (`preset: cloudflare`, CIDRs). Sources: `cf-connecting-ip`, `true-client-ip`, `x-real-ip`, `x-forwarded-for` and `forwarded`, read from the rightmost untrusted hop. `on_untrusted: use_peer_addr \| reject`. |
 | Host router | Exact hosts and one-label wildcards (`*.example.com`) with exclusions. Exact matches win, and a host declared twice is an error. On TLS, a `Host` that belongs to another site than the SNI gets `421`. |
-| Allowlist | Each site has a `policy`. `api`: the operations (paths and methods) of an OpenAPI 3.0/3.1 document, with local and relative `$ref`s (never remote), `servers` prefixes and implicit `HEAD`. `static`: `GET`/`HEAD` of allowed file extensions under asset prefixes, directory indexes, no query by default. `spa`: like `static`, plus any extensionless path. `rules`: hand-written `match: { path \| path_prefix, methods }` with `allow`/`deny`. Rules are checked first in every type; the first match wins. Dotfiles (`.env`, `.git/`) are never served by `static`/`spa`, except `/.well-known/`. |
+| Allowlist | Each site has a `policy`. `api`: the operations (paths and methods) of an OpenAPI 3.0/3.1 document, with local and relative `$ref`s (never remote), `servers` prefixes and implicit `HEAD`. `static`: `GET`/`HEAD` of allowed file extensions under asset prefixes, directory indexes, no query by default. `spa`: like `static`, plus any extensionless path. `rules`: hand-written `match: { path \| path_prefix, methods }` with `allow`/`deny`. `web`: a server-rendered app's pages and forms, `routes` with path templates (`/products/{slug}`), linear-time regexes per parameter, methods and the body each accepts (`content_types`, `max`), plus an optional OpenAPI part mounted under a prefix. `cms` with `preset: wordpress`: pages pass; `xmlrpc.php`, `wp-config.php`, `readme.html`, PHP under `uploads/` and `wp-includes/`, `?author=` enumeration and the REST index are refused; REST namespaces are allowlisted, writes and `/wp/v2/users` need credentials (`_method`, `X-HTTP-Method-Override`, `/index.php/wp-json` and `rest_route` in a form body are covered); the admin area takes `allow_ips` and a rate limit. `passthrough`: everything passes after the gates, for internal tools. Rules are checked first in every type; the first match wins. Dotfiles (`.env`, `.git/`) are never served by `static`/`spa`/`cms`, except `/.well-known/`. |
+| Gates | `pre_rules` on any site run before everything else, in every mode: `action: deny` by client range (`client_ip_in`, `client_ip_not_in`), path and method; `require_header: { name, equals }` (compared in constant time; `${FILE:…}` for the secret; `strip_after_check` keeps it from the upstream); `require_client_cert: true`. A `passthrough` site without a gate covering every path is refused. |
+| Maintenance | `maintenance: { enabled, allow_ips, retry_after }` per site: everyone else gets `503` with `Retry-After` (or the `maintenance` response class). Flip it and save; the reload applies it. |
 | API validation | On `api` sites, each request is checked against its operation. Parameters (path, query, header, cookie) are decoded by their `style`/`explode` and validated by their schema. Repeated non-array parameters and object keys (parameter pollution), repeated cookies and more than 256 cookies are refused. Undeclared query parameters are refused, allowed or stripped (`unknown_query_params`). Bodies: the media type must be declared (exact, `type/*`, `*/*`). JSON (strict: duplicate keys refused) and `application/x-www-form-urlencoded` are validated against their schema, OpenAPI 3.0 dialect (`nullable`) included. `multipart/form-data` is parsed while streaming: part headers, file names, `encoding.contentType` and simple fields are checked. Declared security is checked for presence (`apiKey`, `http` bearer/basic, `oauth2`/`openIdConnect` bearer). Schema `$ref`s are bundled locally and regexes run in linear time. |
 | Limits | `limits.body_bytes` and `request_timeout` globally, per site, per rule (a rule with no `action` only sets limits) and per operation (`x-openfirewall: { limits, rate_limit, mode, buffer }`). A `Content-Length` over the limit is refused before any byte is read. `request_timeout` bounds the whole exchange. Without it, `timeouts.response_headers` counts from the end of the body and also bounds each pause in the body. A body is checked while streaming, and the upstream request is aborted on the first violation. A JSON body is checked whole before anything is forwarded. `buffer: full` does the same for any body. |
 | Rate limits | GCRA per key (`client_ip`, `header:<name>` or both), `rate: 10/s \| 30/min \| 1000/h`, `burst`. IPv6 clients are limited per /64. Under a flood of new keys, the keys nearest to a full bucket are forgotten first, never the busiest. Set on rules or operations. Answers `429` with `Retry-After`. Counters live in memory and reset on reload. |
@@ -22,9 +25,10 @@ It ships as a single static binary and as a small Docker image, with the same CL
 | Normalization | The path is checked, never rewritten, so what was validated is byte for byte what is forwarded. Refused: `.`/`..` segments (also encoded, also `..;`), `//`, encoded `/` `\` NUL and control characters, double encoding, invalid UTF-8, targets over `limits.uri_bytes`. |
 | Anti-smuggling | `Content-Length` with `Transfer-Encoding`, repeated or listed `Content-Length`, any transfer coding but a single `chunked`, repeated `Host`, `Host` ≠ `:authority`: `400` and the connection closes. HTTP/1.1 requests with `Transfer-Encoding` always close the connection after the response. |
 | Modes | `enforce` or `monitor`, globally (`defaults.mode`) or per site. In `monitor`, undeclared requests are forwarded and logged as `would_deny`. Protocol checks (smuggling, upgrades, unknown host, untrusted peer) always enforce. |
-| Upstreams | HTTP/1.1 or HTTP/2 (`protocol: http2`: h2c, or ALPN over TLS), over TCP, TLS (`https://` targets, verified against the system store or `tls.ca_file`, with `server_name`; `verify: false` is warned about) or a unix socket. Round robin or `first_healthy`. Active health checks (`health_check: { path, interval, timeout, unhealthy_after, healthy_after }`) take failing targets out until they recover. When every target is down, all are tried. Connect, response-header and idle timeouts. `host_header: preserve \| upstream \| <value>`. Path and query are forwarded byte for byte, except stripped query parameters. |
+| Upstreams | HTTP/1.1 or HTTP/2 (`protocol: http2`: h2c, or ALPN over TLS), over TCP, TLS (`https://` targets, verified against the system store or `tls.ca_file`, with `server_name`; `verify: false` is warned about) or a unix socket. Round robin or `first_healthy`. Active health checks (`health_check: { path, interval, timeout, unhealthy_after, healthy_after }`) take failing targets out until they recover. When every target is down, all are tried. Connect, response-header and idle timeouts. Responses stream without buffering (server-sent events included): `timeouts.response_idle` (60 s) and `timeouts.event_stream_idle` (5 min, for `text/event-stream`) cut a body that stalls. `Expect: 100-continue` is answered only once the head passes; a denied request gets its answer without sending the body, and `Expect` is not forwarded. `host_header: preserve \| upstream \| <value>`. Path and query are forwarded byte for byte, except stripped query parameters. |
 | Headers | Hop-by-hop headers are removed in both directions. Client-sent `X-Forwarded-*`, `Forwarded`, `X-Real-IP` and `X-Request-Id` are replaced. Every response carries `X-Request-Id`. `defaults.response_headers` and each site's `response_headers` strip and add response headers. By default they strip `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`, `X-Generator` and `X-Runtime`. |
-| Denials | `404` with an empty body by default, whatever the reason, so the response is not an oracle. Configurable globally and per site, per reason class (`not_declared`, `invalid_request`, `too_large`, `unauthorized`, `forbidden`, `rate_limited`): status, headers and a body template with `{{status}}`, `{{status_text}}`, `{{request_id}}`, `{{host}}`, `{{timestamp}}` and, only with `expose_reason: true`, `{{reason}}`/`{{reason_class}}`. Values are escaped for HTML or JSON. Fixed: unknown host `421`, smuggling `400`, upstream down `502`, timeout `504`. Protocol upgrades (WebSocket) and `CONNECT` are never forwarded. |
+| Denials | `404` with an empty body by default, whatever the reason, so the response is not an oracle. Configurable globally and per site, per reason class (`not_declared`, `invalid_request`, `too_large`, `unauthorized`, `forbidden`, `rate_limited`, `upstream_error`, `maintenance`): status, headers and a body template with `{{status}}`, `{{status_text}}`, `{{request_id}}`, `{{host}}`, `{{timestamp}}` and, only with `expose_reason: true`, `{{reason}}`/`{{reason_class}}`. Values are escaped for HTML or JSON. `upstream_error` (default empty `502`/`504`) and `maintenance` (default `503`) change only with a `by_class` entry, never with the catch-all `deny`. Fixed: unknown host `421`, smuggling `400`. Protocol upgrades (WebSocket) and `CONNECT` are never forwarded. |
+| Metrics | `admin: { bind }` serves `/metrics` (Prometheus: requests by site, decision and reason; request duration histogram; upstream answers and failures; target health; certificate expiry; open connections; reloads), `/health` and `/ready`. |
 | Logs | One JSON line per request (`target: access`) with decision (`allow`, `would_deny`, `deny`), reason, reason class, mode, and the matching `operation_id`/`path_template` or `rule`. Query strings, bodies, cookies and credentials are never logged. |
 | Reload | On changes to config files, certificates, specs (and their `$ref`s) and templates (500 ms debounce), and on `SIGHUP`. A bad config keeps the running one, and in-flight requests finish on the config they started with. `SIGTERM` drains connections for up to 30 s. |
 
@@ -39,7 +43,12 @@ openfirewall test   --config /etc/openfirewall --site api -H 'Accept: applicatio
 openfirewall test   --config /etc/openfirewall --site api -H 'Content-Type: application/json' \
                     -d '{"name":"x"}' POST /users      # or --data-file body.json
 openfirewall schema --file global|sites > openfirewall.schema.json
+openfirewall init ./my-config --type api|spa|static|web|wordpress|passthrough \
+                  --host app.example.com --upstream http://127.0.0.1:3000 [--openapi api.yml]
 ```
+
+`init` writes a starter configuration (it never overwrites) in `monitor` mode, with the admin
+endpoint on `127.0.0.1:9900`, and checks that it loads.
 
 With Docker, the config is mounted at `/config`:
 
@@ -94,119 +103,25 @@ response   404 Not Found
 
 ## Examples
 
-Each example in [`examples/`](examples/) runs with `docker compose` and builds the image from
-this repository.
+Each example in [`examples/`](examples/) runs with `docker compose`, builds the image from this
+repository and has its own README explaining every file and option, with commands to try.
 
-### `todo-api/`: the demo backend
-
-A small JSON API (Python standard library only) with `GET/POST /todos`,
-`GET/DELETE /todos/{id}`, `GET /health` and `GET /whoami`. The last one echoes the forwarding
-headers the API received, so you can see what OpenFirewall sent. [`openapi.yml`](examples/todo-api/openapi.yml)
-is its OpenAPI 3.1 contract.
-
-The examples mount this spec into OpenFirewall, so only its six operations (and `HEAD` for
-each `GET`) reach the API, with parameters and bodies as the spec declares them. `createTodo`
-carries `x-openfirewall` limits (4 KiB body, 30 requests a minute per client). Everything else
-is denied without touching the backend. Each response says which replica answered
-(`X-Replica`, from `REPLICA`) and sends `X-Powered-By`, which OpenFirewall strips.
-
-### `behind-proxy/`: an existing proxy in front
-
-```
-curl ──► nginx :8080 (edge) ──► OpenFirewall :8080 ──► todo-api (internal network)
-```
-
-TLS ends at the edge proxy, which stands in for Traefik, HAProxy or a cloud load balancer.
-OpenFirewall trusts only that proxy's address and rejects everyone else. The API sits on an
-internal network that only OpenFirewall can reach.
+| Example | What it shows |
+|---|---|
+| [`behind-proxy/`](examples/behind-proxy/) | An existing proxy (nginx) in front: trust only that proxy, `api` policy from OpenAPI, backend on an internal network |
+| [`api-hardening/`](examples/api-hardening/) | Parameter and body validation, per-operation limits, rate limits, a framework preset, header rewriting, health-checked failover |
+| [`tls-edge/`](examples/tls-edge/) | OpenFirewall terminating TLS with one certificate per site (SNI), an `api` site and a `static` site in `monitor` mode |
+| [`wordpress/`](examples/wordpress/) | A real WordPress behind the `cms` policy: admin by IP, REST allowlist, maintenance mode, metrics |
+| [`reference/`](examples/reference/) | An annotated config with nearly every option and one site of each policy type |
+| [`todo-api/`](examples/todo-api/) | The demo backend and its OpenAPI contract, used by the first three |
 
 ```sh
 cd examples/behind-proxy
 docker compose up -d --build
-
-curl -X POST http://api.localhost:8080/todos -H 'Content-Type: application/json' -d '{"title":"try openfirewall"}'
-curl http://api.localhost:8080/todos
-curl http://api.localhost:8080/whoami -H 'X-Forwarded-For: 6.6.6.6'   # spoofed hop is ignored
-curl -i http://api.localhost:8080/admin                                 # 404 + JSON page, path_not_declared
-curl -i -X PUT http://api.localhost:8080/todos                          # 404 too, method_not_allowed
-curl -i --path-as-is http://api.localhost:8080/todos/../admin           # 404, normalization_failed
-curl -i -H 'Host: admin.localhost' http://127.0.0.1:8080/               # 421, unknown host
-
-# Skipping the edge proxy is refused (403, reason ip_denied, set by responses.by_class.forbidden):
-docker run --rm --network openfirewall-behind-proxy_front alpine:3 \
-  wget -S -O- --header 'Host: api.localhost' http://172.30.0.20:8080/todos
-
-docker compose logs openfirewall      # one JSON line per request
+curl http://api.localhost:8080/todos          # declared: reaches the API
+curl -i http://api.localhost:8080/admin       # not declared: 404, never reaches the API
+docker compose logs openfirewall              # one JSON line per request
 docker compose down
-```
-
-### `api-hardening/`: validation, rate limits and failover
-
-```
-curl ──► nginx :8080 (edge) ──► OpenFirewall ──► todo-api replica 1 (first_healthy)
-                                             └──► todo-api replica 2 (when replica 1 fails its health check)
-```
-
-The todo API spec enforced down to the body. OpenFirewall trusts only the edge proxy and keys the
-rate limit on the client address it appended, so a spoofed `X-Forwarded-For` cannot open a fresh
-bucket. Deny pages show the reason here
-(`expose_reason: true`) so you can see each check; keep that off in production.
-
-```sh
-cd examples/api-hardening
-docker compose up -d --build
-
-H='Host: api.localhost'; J='Content-Type: application/json'
-curl -i -H "$H" -H "$J" -d '{"title":"milk"}' localhost:8080/todos                # 201, no Server/X-Powered-By
-curl -H "$H" -H "$J" -d '{"title":"milk","admin":true}' localhost:8080/todos       # 400 body_schema_invalid
-curl -H "$H" localhost:8080/todos/abc                                                # 400 param_invalid
-curl -H "$H" 'localhost:8080/todos?debug=1'                                          # 400 param_unknown
-curl -i -H "$H" localhost:8080/docs                                                  # 404, fastapi preset
-for i in $(seq 12); do curl -s -o /dev/null -w '%{http_code} ' -H "$H" -H "$J" -d '{"title":"x"}' localhost:8080/todos; done
-                                                    # 201 ×10 (burst), then 429 with Retry-After
-                                                    # (also with a different X-Forwarded-For each time)
-
-docker compose stop api-1                           # after ~4 s the health check takes it out
-curl -si -H "$H" localhost:8080/health | grep -i x-replica   # api-2
-docker compose start api-1                          # back to api-1 after two passing checks
-docker compose down
-```
-
-### `tls-edge/`: OpenFirewall as the TLS edge
-
-```
-curl ──TLS──► OpenFirewall :8443 ──► todo-api   (api.localhost)
-                                 └─► nginx site (www.localhost)
-```
-
-OpenFirewall terminates TLS and picks each site's certificate by SNI. Both backends sit on an
-internal network. The API is an `api` site in `enforce`; the website is a `static` site in
-`monitor`, the recommended way to start: nothing is blocked yet, and the access log shows
-what `enforce` would deny.
-
-```sh
-cd examples/tls-edge
-./gen-certs.sh                         # self-signed demo certificates
-docker compose up -d --build
-
-curl --cacert openfirewall/certs/api.localhost.pem https://api.localhost:8443/whoami   # h2, X-Forwarded-Proto: https
-curl --cacert openfirewall/certs/www.localhost.pem https://www.localhost:8443/
-curl --cacert openfirewall/certs/www.localhost.pem https://www.localhost:8443/.git/config  # monitor: forwarded, logged would_deny
-curl -k --resolve admin.localhost:8443:127.0.0.1 https://admin.localhost:8443/          # handshake refused: unknown SNI
-curl -i --http1.1 --cacert openfirewall/certs/api.localhost.pem \
-  -H 'Connection: Upgrade' -H 'Upgrade: websocket' https://api.localhost:8443/todos  # 404, upgrade_not_allowed
-
-docker compose down
-```
-
-### `reference/`: annotated configuration
-
-Every config option with comments: a main file with deny pages, and a site file with one
-site of each type (`api` with a spec, `spa` in monitor mode, `rules`). It uses
-`${ENV:APP_PORT}`. Check it with:
-
-```sh
-APP_PORT=3000 openfirewall check --config examples/reference
 ```
 
 ## Development
@@ -224,12 +139,12 @@ cargo deny check
 |---|---|
 | `core` | `Decision`, `Reason`, `ReasonClass`, `Mode`, `SiteId`, `HostName` |
 | `config` | YAML model, loader, expansion, validation, schema |
-| `http` | Pure request logic: path normalization, framing and authority checks, XFF/Forwarded parsing, hop-by-hop, forwarding headers, upgrade detection |
+| `http` | Pure request logic: path normalization, framing and authority checks, XFF/Forwarded parsing, PROXY protocol headers, hop-by-hop, forwarding headers, query/cookie/media type/multipart parsing, upgrade detection |
 | `openapi` | OpenAPI 3.0/3.1 loading with `$ref`s, path templates, route tree |
 | `responses` | Deny responses per site and class, logic-free templates with escaping |
-| `policy` | `compile(Config) -> Snapshot`: host router, client IP resolver, rules, site profiles, `evaluate` |
+| `policy` | `compile(Config) -> Snapshot`: host router, client IP resolver, gates, rules, site profiles (`api`, `static`, `spa`, `web`, `cms`, `passthrough`), rate limits, presets, `evaluate` |
 | `telemetry` | Subscriber setup and the access log line |
-| `proxy` | Listeners, TLS/SNI, upstream clients, request handling, reload, signals |
+| `proxy` | Listeners, TLS/SNI/mTLS, PROXY protocol, upstream clients, request handling, metrics and admin endpoint, reload, signals |
 | `cli` | The `openfirewall` binary |
 | `tests` | Integration tests: real listeners, stub backends, TLS, reload |
 
@@ -240,12 +155,15 @@ cargo deny check
   supported. XML and other bodies are checked for media type and size only.
 - Rate limit counters are per process and reset on reload. Requests without the header of a
   `header:` key share one bucket.
-- Deny templates have no `auto` (choice by `Accept`) and no `mimic_upstream`; upstream error
-  pages are fixed.
+- Deny templates have no `auto` (choice by `Accept`) and no `mimic_upstream`.
+- `cms` knows WordPress only. Plugins that call their own PHP files under `wp-content/plugins/`
+  directly are allowed; `admin-ajax.php` and `admin-post.php` stay public, as WordPress needs.
+- Client CA files (`client_auth.ca_file`) and `proxy_protocol` are read at startup.
 - Normalization has no options: encoded slashes and `;` dot segments are always refused.
 - Wildcards match exactly one label. Regex hosts and `priority` are not supported.
 - `cloudflare` is the only trusted-proxy preset.
-- Changes to listeners, logging or `max_connections` need a restart; reload logs a warning.
+- Changes to listeners, logging, `admin` or `max_connections` need a restart; reload logs a warning.
+- `/metrics` has no authentication: bind `admin` to a loopback or internal address (`check` warns otherwise).
 - The watcher covers directories of files known at startup. A first file in a new directory needs `SIGHUP`.
 - `idle_timeout` limits HTTP/1.1 waits between requests. HTTP/2 connections only get keep-alive pings.
 - No upstream retries. Health checks are active only (no passive ejection).

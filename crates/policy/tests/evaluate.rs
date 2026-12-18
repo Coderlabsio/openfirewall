@@ -128,6 +128,8 @@ fn eval<'s>(snapshot: &'s Snapshot, req: &Req) -> Verdict<'s> {
     // The verdict borrows only the snapshot; leak the per-call request parts.
     let head = RequestHead {
         peer: req.peer.parse().unwrap(),
+        proxied_client: None,
+        client_cert: false,
         method: Box::leak(Box::new(method)),
         uri: Box::leak(Box::new(uri)),
         version: req.version,

@@ -9,12 +9,12 @@ use hyper::body::{Body, Incoming};
 use openfirewall_config::model::{HostHeader, UpstreamProtocol};
 use openfirewall_config::values::TargetUrl;
 use openfirewall_core::{Decision, Mode, Reason};
-use openfirewall_http::{ForwardingHeaders, Proto, remove_hop_by_hop};
+use openfirewall_http::{ForwardingHeaders, MediaType, Proto, remove_hop_by_hop};
 use openfirewall_policy::{BodyInspector, CompiledUpstream, Verdict};
 use tokio::sync::{mpsc, oneshot};
 
 use super::ConnInfo;
-use super::body::{ChannelBody, upstream_full};
+use super::body::{ChannelBody, IdleBody, upstream_full};
 use super::body_flow::{FlowEnd, collect, join_data, pump};
 use super::deny::{DenyContext, deny_response};
 use super::outcome::{Outcome, UpstreamTrace};
@@ -80,11 +80,17 @@ pub(crate) async fn forward<'a>(request: Request<Incoming>, ctx: &ForwardContext
             // The client's connection decides the version; hyper would echo an upstream's
             // HTTP/1.0 status line to an HTTP/1.1 client.
             parts.version = Version::default();
+            let idle = if is_event_stream(&parts.headers) {
+                upstream.timeouts.event_stream_idle.get()
+            } else {
+                upstream.timeouts.response_idle.get()
+            };
             let decision = match (ctx.verdict.decision, violation) {
                 (Decision::Allow, Some(reason)) => Decision::WouldDeny(reason),
                 (decision, _) => decision,
             };
-            Outcome::forwarded(Response::from_parts(parts, body.boxed()), decision, trace)
+            let body = IdleBody::new(body, idle).boxed();
+            Outcome::forwarded(Response::from_parts(parts, body), decision, trace)
         }
         Sent::Refused(reason) => {
             let deny = deny_context(ctx);
@@ -239,6 +245,12 @@ fn upstream_parts(
         .ok()?;
     parts.version = version;
     remove_hop_by_hop(&mut parts.headers);
+    // The client's `100-continue` was answered here when the body was first read; the
+    // upstream gets the body at once.
+    parts.headers.remove(http::header::EXPECT);
+    for name in ctx.verdict.strip_headers {
+        parts.headers.remove(name);
+    }
     ForwardingHeaders {
         client_ip: ctx.verdict.client.ip,
         proto,
@@ -253,4 +265,13 @@ fn upstream_parts(
         parts.headers.insert(HOST, HeaderValue::from_str(host).ok()?);
     }
     Some(parts)
+}
+
+/// Whether a response is a server-sent event stream.
+fn is_event_stream(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(MediaType::parse)
+        .is_some_and(|media| media.essence() == "text/event-stream")
 }

@@ -16,7 +16,14 @@ impl Snapshot {
     /// refusals become `would_deny` and the request is forwarded.
     #[must_use]
     pub fn evaluate(&self, head: &RequestHead<'_>) -> Verdict<'_> {
-        let (client, ip_denied) = match self.client_ip.resolve(head.peer, head.headers) {
+        let resolved = match head.proxied_client {
+            Some(ip) => Ok(ClientOrigin {
+                ip: ip.to_canonical(),
+                via_trusted_proxy: true,
+            }),
+            None => self.client_ip.resolve(head.peer, head.headers),
+        };
+        let (client, ip_denied) = match resolved {
             Ok(client) => (client, None),
             Err(reason) => (
                 ClientOrigin {
@@ -36,6 +43,7 @@ impl Snapshot {
             body: BodyRules::size_only(self.limits.body_bytes.bytes()),
             request_timeout: self.limits.request_timeout.map(HumanDuration::get),
             retry_after: None,
+            strip_headers: &[],
         };
         let site = match self.protocol_checks(head, &mut verdict) {
             Ok(site) => site,
@@ -43,6 +51,24 @@ impl Snapshot {
         };
         if let Some(reason) = ip_denied {
             return deny(verdict, reason);
+        }
+        // Gates enforce in every mode, like the client address check above.
+        if let Some(compiled) = self.sites.get(site) {
+            let path = NormalizedPath::parse(head.uri.path()).ok();
+            let gates = &compiled.policy.gates;
+            let decoded = path.as_ref().map(NormalizedPath::decoded);
+            if let Err(gate) = gates.check(head.method, decoded, client.ip, head.headers, head.client_cert) {
+                verdict.route = Some(crate::Route::Gate(gate));
+                return deny(verdict, Reason::GateDenied);
+            }
+            verdict.strip_headers = gates.strip();
+            // Maintenance is operational, not a security check: it applies in every mode.
+            if let Some(maintenance) = &compiled.maintenance
+                && !maintenance.allow_ips.iter().any(|net| net.contains(&client.ip))
+            {
+                verdict.retry_after = maintenance.retry_after.map(|wait| wait.get().as_secs());
+                return deny(verdict, Reason::Maintenance);
+            }
         }
         let site_mode = self.sites.get(site).map_or(Mode::Enforce, |site| site.mode);
         let outcome = self.site_outcome(site, head, client.ip);

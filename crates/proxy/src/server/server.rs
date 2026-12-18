@@ -12,6 +12,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::admin::serve_admin;
 use super::listener::{AcceptContext, BoundSocket};
 use super::reloader::{Reloader, StartupSettings, load};
 use super::watcher::spawn_watcher;
@@ -60,6 +61,22 @@ impl Server {
             ctx.tracker.spawn(socket.accept_loop(ctx.clone()));
         }
 
+        ctx.tracker
+            .spawn(watch_expiry(shared.clone(), ctx.shutdown.clone()));
+        if let Some(admin) = config.admin {
+            let tcp = TcpListener::bind(admin.bind)
+                .await
+                .map_err(|source| ProxyError::Bind {
+                    listener: "admin".to_owned(),
+                    addr: admin.bind,
+                    source,
+                })?;
+            if let Ok(addr) = tcp.local_addr() {
+                local_addrs.push(("admin".to_owned(), addr));
+            }
+            let serve = serve_admin(tcp, shared.clone(), ctx.tracker.clone(), ctx.shutdown.clone());
+            ctx.tracker.spawn(serve);
+        }
         let watched_files = watched_files(&config, &shared.load().snapshot.files);
         Ok(Self {
             reloader: Reloader::new(config_path.to_owned(), shared, StartupSettings::of(&config)),
@@ -138,6 +155,7 @@ async fn bind_all(listeners: &[Listener], shared: &SharedRuntime) -> Result<Vec<
                 tcp,
                 tls: tls.clone(),
                 protocols: protocols.clone(),
+                proxy_protocol: listener.proxy_protocol,
             });
         }
     }
@@ -158,4 +176,23 @@ fn watched_files(config: &Config, snapshot_files: &[PathBuf]) -> Vec<PathBuf> {
         .chain(certs)
         .chain(snapshot_files.iter().cloned())
         .collect()
+}
+
+/// How often certificate expiry is checked between reloads.
+const EXPIRY_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_hours(6);
+
+/// Re-checks certificate expiry periodically: a process can run for weeks without a reload.
+async fn watch_expiry(shared: SharedRuntime, shutdown: CancellationToken) {
+    let mut ticks = tokio::time::interval(EXPIRY_CHECK_INTERVAL);
+    // The first tick is immediate, and the load already checked.
+    ticks.tick().await;
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            _ = ticks.tick() => {
+                let runtime = shared.load();
+                runtime.certs.warn_expiring(runtime.expiry_warning, std::time::SystemTime::now());
+            }
+        }
+    }
 }

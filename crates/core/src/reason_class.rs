@@ -20,11 +20,13 @@ pub enum ReasonClass {
     RateLimited,
     /// The upstream failed or timed out.
     UpstreamError,
+    /// The site is in maintenance mode.
+    Maintenance,
 }
 
 impl ReasonClass {
     /// Every class, in a stable order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::NotDeclared,
         Self::InvalidRequest,
         Self::TooLarge,
@@ -32,6 +34,7 @@ impl ReasonClass {
         Self::Forbidden,
         Self::RateLimited,
         Self::UpstreamError,
+        Self::Maintenance,
     ];
 
     /// Stable `snake_case` name used in logs and configuration.
@@ -45,6 +48,7 @@ impl ReasonClass {
             Self::Forbidden => "forbidden",
             Self::RateLimited => "rate_limited",
             Self::UpstreamError => "upstream_error",
+            Self::Maintenance => "maintenance",
         }
     }
 }

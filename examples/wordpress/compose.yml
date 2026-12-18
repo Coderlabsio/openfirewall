@@ -1,0 +1,43 @@
+# Internet → OpenFirewall (cms: wordpress) → WordPress (Apache + PHP) → MariaDB.
+# OpenFirewall is the only published port; WordPress and the database sit on an internal
+# network. Metrics on 127.0.0.1:9900.
+name: openfirewall-wordpress
+
+services:
+  openfirewall:
+    build: { context: ../.. }
+    image: openfirewall:local
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9900:9900"
+    volumes:
+      - ./openfirewall:/config:ro
+    networks:
+      front: { ipv4_address: 172.30.0.20 }
+      back: {}
+    depends_on: [wordpress]
+
+  wordpress:
+    image: wordpress:6-apache
+    environment:
+      WORDPRESS_DB_HOST: db
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: wp-demo-password
+      WORDPRESS_DB_NAME: wp
+    networks: [back]
+    depends_on: [db]
+
+  db:
+    image: mariadb:11
+    environment:
+      MARIADB_DATABASE: wp
+      MARIADB_USER: wp
+      MARIADB_PASSWORD: wp-demo-password
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+    networks: [back]
+
+networks:
+  front:
+    ipam: { config: [{ subnet: 172.30.0.0/24 }] }   # your machine reaches it as 172.30.0.1
+  back:
+    internal: true

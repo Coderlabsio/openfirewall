@@ -132,6 +132,11 @@ pub struct UpstreamTimeouts {
     pub response_headers: HumanDuration,
     /// How long an unused pooled connection is kept.
     pub idle: HumanDuration,
+    /// Longest pause while the response body streams; the response is cut after it.
+    pub response_idle: HumanDuration,
+    /// The same for `text/event-stream` (SSE), whose events may be far apart. Send a
+    /// comment line as a heartbeat more often than this.
+    pub event_stream_idle: HumanDuration,
 }
 
 impl Default for UpstreamTimeouts {
@@ -140,6 +145,8 @@ impl Default for UpstreamTimeouts {
             connect: HumanDuration::from_secs(5),
             response_headers: HumanDuration::from_secs(60),
             idle: HumanDuration::from_secs(75),
+            response_idle: HumanDuration::from_secs(60),
+            event_stream_idle: HumanDuration::from_secs(300),
         }
     }
 }

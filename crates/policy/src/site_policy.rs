@@ -2,17 +2,21 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use http::Method;
-use openfirewall_config::model::{BodyValidation, Policy, RequestLimits, Site};
+use openfirewall_config::model::{BodyValidation, OpenApiSource, Policy, RequestLimits, Site};
 use openfirewall_core::Reason;
 use openfirewall_http::NormalizedPath;
 use openfirewall_openapi::{HeadOptions, Operation, RouteMatch, Spec, load_spec};
 
+use crate::gates::Gates;
 use crate::presets::Presets;
+use crate::web_profile::WebProfile;
+use crate::wordpress::WordpressProfile;
 use crate::{PolicyError, RateLimiter, Route, RuleOutcome, RuleSet, StaticProfile};
 
 /// What a site lets through: its rules first, then its type profile, then its presets.
 #[derive(Debug)]
 pub struct SitePolicy {
+    pub(crate) gates: Gates,
     pub(crate) rules: RuleSet,
     pub(crate) profile: Profile,
     pub(crate) presets: Presets,
@@ -25,6 +29,11 @@ pub(crate) enum Profile {
     Api(ApiProfile),
     Static(StaticProfile),
     RulesOnly,
+    Passthrough,
+    /// Pages and forms, with an optional API part checked first.
+    Web(WebProfile, Option<ApiProfile>),
+    /// `cms: wordpress`.
+    Wordpress(WordpressProfile),
 }
 
 /// An `api` site's spec and checks.
@@ -47,38 +56,26 @@ impl SitePolicy {
     /// Returns [`PolicyError::Spec`] if the document cannot be loaded.
     pub fn compile(site: &Site) -> Result<Self, PolicyError> {
         let profile = match &site.policy {
-            Policy::Api { openapi, .. } => {
-                let spec =
-                    load_spec(&openapi.spec, &openapi.servers, openapi.implicit_head).map_err(|source| {
-                        PolicyError::Spec {
-                            site: site.name.clone(),
-                            source: Box::new(source),
-                        }
-                    })?;
-                let limiters = spec
-                    .operations()
-                    .iter()
-                    .filter_map(|op| {
-                        let limit = op.details.extension.rate_limit.as_ref()?;
-                        Some((limiter_key(op), RateLimiter::new(limit)))
-                    })
-                    .collect();
-                Profile::Api(ApiProfile {
-                    spec,
-                    head: HeadOptions {
-                        validation: openapi.validate,
-                        unknown_query: openapi.unknown_query_params,
-                        security: openapi.security,
-                    },
-                    body: openapi.validate.request_body,
-                    limiters,
-                })
+            Policy::Api { openapi, .. } => Profile::Api(api_profile(&site.name, openapi)?),
+            Policy::Web { routes, openapi, .. } => {
+                let web = WebProfile::new(routes).map_err(|problem| PolicyError::Web {
+                    site: site.name.clone(),
+                    problem,
+                })?;
+                let api = openapi
+                    .as_ref()
+                    .map(|openapi| api_profile(&site.name, openapi))
+                    .transpose()?;
+                Profile::Web(web, api)
             }
+            Policy::Cms { admin, rest_api, .. } => Profile::Wordpress(WordpressProfile::new(admin, rest_api)),
             Policy::Static { options, .. } => Profile::Static(StaticProfile::new(options, false)),
             Policy::Spa { options, .. } => Profile::Static(StaticProfile::new(options, true)),
             Policy::Rules { .. } => Profile::RulesOnly,
+            Policy::Passthrough { .. } => Profile::Passthrough,
         };
         Ok(Self {
+            gates: Gates::new(site.policy.pre_rules()),
             rules: RuleSet::new(site.policy.rules()),
             profile,
             presets: Presets::new(&site.presets),
@@ -121,6 +118,18 @@ impl SitePolicy {
             }
             Profile::Static(profile) => profile.evaluate(method, path, query).map(|route| (route, false)),
             Profile::RulesOnly => Err(Reason::PathNotDeclared),
+            Profile::Passthrough => Ok((Route::Passthrough, false)),
+            Profile::Wordpress(cms) => cms.classify(path, query).map(|area| (Route::Cms(area), false)),
+            Profile::Web(web, api) => {
+                let segments: Vec<&str> = path.segments().collect();
+                match api.as_ref().map(|api| api.spec.find(&segments, method)) {
+                    Some(Ok(operation)) => Ok((Route::Operation(operation), true)),
+                    Some(Err(RouteMatch::MethodNotAllowed)) => Err(Reason::MethodNotAllowed),
+                    _ => web
+                        .find(method, path)
+                        .map(|route| (Route::Web(route), route.is_literal())),
+                }
+            }
         };
         result.map_err(|reason| match reason {
             Reason::PathNotDeclared if rule_path_matched => (Reason::MethodNotAllowed, None),
@@ -131,15 +140,19 @@ impl SitePolicy {
     /// The OpenAPI document, for an `api` site.
     #[must_use]
     pub fn spec(&self) -> Option<&Spec> {
+        self.api().map(|api| &api.spec)
+    }
+
+    pub(crate) fn wordpress(&self) -> Option<&WordpressProfile> {
         match &self.profile {
-            Profile::Api(api) => Some(&api.spec),
+            Profile::Wordpress(cms) => Some(cms),
             _ => None,
         }
     }
 
     pub(crate) fn api(&self) -> Option<&ApiProfile> {
         match &self.profile {
-            Profile::Api(api) => Some(api),
+            Profile::Api(api) | Profile::Web(_, Some(api)) => Some(api),
             _ => None,
         }
     }
@@ -153,15 +166,20 @@ impl SitePolicy {
     /// One line per declaration, in evaluation order, for `openfirewall routes`.
     #[must_use]
     pub fn describe(&self) -> Vec<String> {
-        let mut lines = self.rules.describe();
+        let mut lines = self.gates.describe();
+        lines.extend(self.rules.describe());
         match &self.profile {
-            Profile::Api(api) => lines.extend(api.spec.operations().iter().map(|op| {
-                let id = op.operation_id.as_deref().unwrap_or("-");
-                let implicit = if op.implicit { "  (implicit HEAD)" } else { "" };
-                format!("allow {:<12} {}  {id}{implicit}", op.method.as_str(), op.path)
-            })),
+            Profile::Api(api) => lines.extend(describe_operations(&api.spec)),
             Profile::Static(profile) => lines.extend(profile.describe()),
             Profile::RulesOnly => {}
+            Profile::Passthrough => lines.push("allow *            everything else (passthrough)".to_owned()),
+            Profile::Wordpress(cms) => lines.extend(cms.describe()),
+            Profile::Web(web, api) => {
+                if let Some(api) = api {
+                    lines.extend(describe_operations(&api.spec));
+                }
+                lines.extend(web.describe());
+            }
         }
         lines.extend(self.presets.describe());
         lines
@@ -171,4 +189,40 @@ impl SitePolicy {
 /// Key of an operation's rate limiter.
 pub(crate) fn limiter_key(operation: &Operation) -> String {
     format!("{} {}", operation.method, operation.path)
+}
+
+/// Loads an OpenAPI document and its checks.
+fn api_profile(site: &str, openapi: &OpenApiSource) -> Result<ApiProfile, PolicyError> {
+    let spec = load_spec(&openapi.spec, &openapi.servers, openapi.implicit_head).map_err(|source| {
+        PolicyError::Spec {
+            site: site.to_owned(),
+            source: Box::new(source),
+        }
+    })?;
+    let limiters = spec
+        .operations()
+        .iter()
+        .filter_map(|op| {
+            let limit = op.details.extension.rate_limit.as_ref()?;
+            Some((limiter_key(op), RateLimiter::new(limit)))
+        })
+        .collect();
+    Ok(ApiProfile {
+        spec,
+        head: HeadOptions {
+            validation: openapi.validate,
+            unknown_query: openapi.unknown_query_params,
+            security: openapi.security,
+        },
+        body: openapi.validate.request_body,
+        limiters,
+    })
+}
+
+fn describe_operations(spec: &Spec) -> impl Iterator<Item = String> + '_ {
+    spec.operations().iter().map(|op| {
+        let id = op.operation_id.as_deref().unwrap_or("-");
+        let implicit = if op.implicit { "  (implicit HEAD)" } else { "" };
+        format!("allow {:<12} {}  {id}{implicit}", op.method.as_str(), op.path)
+    })
 }

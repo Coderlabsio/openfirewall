@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use openfirewall_core::Mode;
 
-use super::{Policy, Preset, RequestLimits, SiteResponseHeaders, SiteResponses};
+use super::{Maintenance, Policy, Preset, RequestLimits, SiteResponseHeaders, SiteResponses};
 use crate::values::{HostPattern, UpstreamRef};
 
 /// A protected application, selected by host.
@@ -38,6 +38,9 @@ pub struct Site {
     /// Deny responses for this site.
     #[serde(default)]
     pub responses: SiteResponses,
+    /// Maintenance mode.
+    #[serde(default)]
+    pub maintenance: Maintenance,
 }
 
 /// PEM certificate chain and private key.

@@ -1,14 +1,81 @@
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Frame, SizeHint};
 use tokio::sync::mpsc;
+use tokio::time::Sleep;
 
 /// Response body: the upstream's streamed body, or a whole body made here.
-pub(crate) type ProxyBody = BoxBody<Bytes, hyper::Error>;
+pub(crate) type ProxyBody = BoxBody<Bytes, ResponseBodyError>;
+
+/// Why a streamed response body stopped early. Either way the client connection is cut, so
+/// the client sees a truncated response rather than a complete-looking one.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ResponseBodyError {
+    /// The upstream connection failed mid-body.
+    #[error("upstream response body failed: {0}")]
+    Upstream(#[from] hyper::Error),
+    /// The upstream sent nothing for longer than the idle timeout.
+    #[error("upstream response body idle for too long")]
+    Idle,
+}
+
+/// A response body that fails when no frame arrives for `idle`. The timer restarts with
+/// every frame, so a long stream (SSE) lives as long as it keeps sending.
+pub(crate) struct IdleBody<B> {
+    inner: B,
+    idle: Duration,
+    timer: Pin<Box<Sleep>>,
+}
+
+impl<B> IdleBody<B> {
+    pub(crate) fn new(inner: B, idle: Duration) -> Self {
+        Self {
+            inner,
+            idle,
+            timer: Box::pin(tokio::time::sleep(idle)),
+        }
+    }
+}
+
+impl<B> Body for IdleBody<B>
+where
+    B: Body<Data = Bytes, Error = hyper::Error> + Unpin,
+{
+    type Data = Bytes;
+    type Error = ResponseBodyError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, ResponseBodyError>>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(frame) => {
+                let deadline = tokio::time::Instant::now() + this.idle;
+                this.timer.as_mut().reset(deadline);
+                Poll::Ready(frame.map(|f| f.map_err(ResponseBodyError::from)))
+            }
+            Poll::Pending => match this.timer.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Some(Err(ResponseBodyError::Idle))),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
 
 /// Request body sent upstream: checked bytes from the client, whole or streamed.
 pub(crate) type UpstreamBody = BoxBody<Bytes, BodyError>;

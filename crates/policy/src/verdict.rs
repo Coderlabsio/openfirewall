@@ -37,4 +37,6 @@ pub struct Verdict<'s> {
     pub request_timeout: Option<Duration>,
     /// Seconds until a rate-limited client may retry.
     pub retry_after: Option<u64>,
+    /// Request headers removed before forwarding (gate secrets with `strip_after_check`).
+    pub strip_headers: &'s [http::HeaderName],
 }

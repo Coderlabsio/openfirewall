@@ -36,6 +36,8 @@ pub(crate) async fn handle(
     let summary = RequestSummary::of(&request);
     let verdict = runtime.snapshot.evaluate(&RequestHead {
         peer: conn.peer.ip(),
+        proxied_client: conn.proxied_client.map(|addr| addr.ip()),
+        client_cert: conn.client_cert,
         method: request.method(),
         uri: request.uri(),
         version: request.version(),
@@ -81,8 +83,22 @@ fn finish(
     started: Instant,
     close: bool,
 ) -> Response<ProxyBody> {
+    let took = started.elapsed();
     if should_log(runtime.snapshot.log_decisions, &outcome) {
-        log.emit(&outcome, runtime, started.elapsed());
+        log.emit(&outcome, runtime, took);
+    }
+    let site = log.verdict.site;
+    runtime
+        .metrics
+        .request(site, outcome.decision, outcome.reason, took);
+    if outcome.upstream.is_some()
+        && let Some(compiled) = site.and_then(|index| runtime.snapshot.sites.get(index))
+    {
+        let failed = outcome
+            .reason
+            .filter(|r| matches!(r, Reason::UpstreamUnavailable | Reason::UpstreamTimeout));
+        let status = failed.is_none().then(|| outcome.response.status().as_u16());
+        runtime.metrics.upstream(compiled.upstream, status, failed);
     }
     let mut response = outcome.response;
     runtime

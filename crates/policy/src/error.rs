@@ -30,6 +30,14 @@ pub enum PolicyError {
         /// What went wrong.
         source: Box<SpecError>,
     },
+    /// A `web` site's routes could not be compiled.
+    #[error("site {site:?}: {problem}")]
+    Web {
+        /// The site.
+        site: String,
+        /// What is wrong.
+        problem: String,
+    },
     /// A template or deny response could not be compiled.
     #[error(transparent)]
     Responses(#[from] ResponsesError),

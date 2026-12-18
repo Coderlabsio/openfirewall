@@ -1,5 +1,7 @@
 use openfirewall_openapi::Operation;
 
+use crate::CompiledWebRoute;
+
 /// What declared a request that was let through (or the rule that denied it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route<'s> {
@@ -15,6 +17,14 @@ pub enum Route<'s> {
     SpaRoute,
     /// A framework preset that refused the request, by name.
     Preset(&'static str),
+    /// A site gate (`pre_rules`) that refused the request, by name.
+    Gate(&'s str),
+    /// An area of a `cms` site.
+    Cms(crate::CmsArea),
+    /// A page or form of a `web` site.
+    Web(&'s CompiledWebRoute),
+    /// A `passthrough` site, which lets through whatever its gates and rules did not stop.
+    Passthrough,
 }
 
 impl Route<'_> {
@@ -32,15 +42,16 @@ impl Route<'_> {
     pub fn path_template(&self) -> Option<&str> {
         match self {
             Self::Operation(operation) => Some(operation.path.as_str()),
+            Self::Web(route) => Some(route.path()),
             _ => None,
         }
     }
 
-    /// The rule name, for a rule.
+    /// The rule name, for a rule or a gate.
     #[must_use]
     pub fn rule(&self) -> Option<&str> {
         match self {
-            Self::Rule(name) => Some(name),
+            Self::Rule(name) | Self::Gate(name) => Some(name),
             _ => None,
         }
     }
@@ -58,6 +69,10 @@ impl Route<'_> {
             Self::DirectoryIndex => "directory index".to_owned(),
             Self::SpaRoute => "SPA route".to_owned(),
             Self::Preset(name) => format!("preset {name}"),
+            Self::Gate(name) => format!("pre_rule {name}"),
+            Self::Passthrough => "passthrough".to_owned(),
+            Self::Web(route) => format!("web route {}", route.path()),
+            Self::Cms(area) => format!("cms {}", area.name()),
         }
     }
 }

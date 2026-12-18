@@ -91,7 +91,9 @@ impl ClientIpResolver {
             .or_else(|| hops.first().copied())
     }
 
-    fn is_trusted(&self, ip: IpAddr) -> bool {
+    /// Whether a peer is in `trusted_proxies`.
+    #[must_use]
+    pub fn is_trusted(&self, ip: IpAddr) -> bool {
         self.trusted.iter().any(|net| net.contains(&ip))
     }
 }

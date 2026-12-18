@@ -6,7 +6,7 @@ use serde_norway::Value;
 use super::expand::Expander;
 use super::include::resolve_includes;
 use super::reader::read_limited;
-use crate::model::{GlobalFile, Policy, Site, SitesFile};
+use crate::model::{GlobalFile, ListenerTls, Policy, Site, SitesFile};
 use crate::{Config, ConfigError, validate};
 
 /// Largest config file accepted.
@@ -52,6 +52,14 @@ pub fn load_with_env(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Resul
     for template in responses.templates.values_mut() {
         template.file = parent(&path).join(&template.file);
     }
+    let mut listeners = global.listeners;
+    for listener in &mut listeners {
+        if let ListenerTls::On(settings) = &mut listener.tls
+            && let Some(ca_file) = settings.client_auth.ca_file.as_mut()
+        {
+            *ca_file = parent(&path).join(&*ca_file);
+        }
+    }
     let mut upstreams = global.upstreams;
     for upstream in upstreams.values_mut() {
         if let Some(ca_file) = upstream.tls.ca_file.as_mut() {
@@ -59,12 +67,14 @@ pub fn load_with_env(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Resul
         }
     }
     let config = Config {
-        listeners: global.listeners,
+        listeners,
         client_ip: global.client_ip,
         upstreams,
         defaults: global.defaults,
         responses,
         logging: global.logging,
+        certificates: global.certificates,
+        admin: global.admin,
         sites,
         files,
     };
@@ -123,7 +133,15 @@ fn resolve_site_paths(sites: &mut [Site], base_dir: &Path) {
             tls.cert_file = base_dir.join(&tls.cert_file);
             tls.key_file = base_dir.join(&tls.key_file);
         }
-        if let Policy::Api { openapi, .. } = &mut site.policy {
+        let openapi = match &mut site.policy {
+            Policy::Api { openapi, .. }
+            | Policy::Web {
+                openapi: Some(openapi),
+                ..
+            } => Some(openapi),
+            _ => None,
+        };
+        if let Some(openapi) = openapi {
             openapi.spec = base_dir.join(&openapi.spec);
         }
     }

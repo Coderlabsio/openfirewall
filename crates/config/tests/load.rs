@@ -95,7 +95,7 @@ fn loads_main_file_includes_and_expansions() {
 
     let api = &config.sites[0];
     assert_eq!(api.mode, Some(Mode::Monitor));
-    let Policy::Api { openapi, rules } = &api.policy else {
+    let Policy::Api { openapi, rules, .. } = &api.policy else {
         panic!("api policy expected");
     };
     assert!(openapi.spec.ends_with("specs/api.yml") && openapi.spec.is_absolute());

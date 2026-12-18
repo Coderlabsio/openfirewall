@@ -54,6 +54,17 @@ impl PathTemplate {
         &self.segments
     }
 
+    /// Whether decoded path segments match this template.
+    #[must_use]
+    pub fn matches(&self, segments: &[&str]) -> bool {
+        self.segments.len() == segments.len()
+            && self
+                .segments
+                .iter()
+                .zip(segments)
+                .all(|(pattern, segment)| pattern.matches(segment))
+    }
+
     /// The decoded value of each path parameter in a request matching this template.
     #[must_use]
     pub fn captures<'s>(&self, segments: &[&'s str]) -> Vec<(&str, &'s str)> {

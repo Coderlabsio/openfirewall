@@ -58,12 +58,46 @@ pub(crate) enum Command {
         /// Path and query (`/users/1?x=y`) or absolute URL (`https://api.example.com/users/1`).
         target: String,
     },
+    /// Write a starter configuration into a new directory (never overwrites).
+    Init {
+        /// Directory to create the configuration in.
+        dir: PathBuf,
+        /// What the site is.
+        #[arg(long = "type", value_enum)]
+        kind: SiteKind,
+        /// The host name the site answers.
+        #[arg(long)]
+        host: String,
+        /// Where requests go (`http://127.0.0.1:3000`).
+        #[arg(long)]
+        upstream: String,
+        /// The OpenAPI document, for `--type api`.
+        #[arg(long)]
+        openapi: Option<PathBuf>,
+    },
     /// Print the JSON Schema of a config file.
     Schema {
         /// Which file the schema describes.
         #[arg(long, value_enum, default_value_t = SchemaFile::Global)]
         file: SchemaFile,
     },
+}
+
+/// Site types `init` can start from.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum SiteKind {
+    /// An API described by OpenAPI.
+    Api,
+    /// A single-page app.
+    Spa,
+    /// Static files.
+    Static,
+    /// A server-rendered app (pages and forms).
+    Web,
+    /// WordPress.
+    Wordpress,
+    /// An internal tool behind a gate.
+    Passthrough,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

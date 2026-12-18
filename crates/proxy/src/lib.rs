@@ -3,6 +3,7 @@
 #![warn(missing_docs)]
 
 mod error;
+mod metrics;
 mod request;
 mod runtime;
 mod server;

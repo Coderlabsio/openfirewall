@@ -1,0 +1,17 @@
+version: 1
+
+sites:
+  - name: blog
+    hosts: [localhost]
+    upstream: wordpress
+    policy:
+      type: cms
+      preset: wordpress
+      admin:
+        allow_ips: [172.30.0.1/32]    # this machine; everyone else gets 404 on /wp-admin/
+        rate_limit: { key: client_ip, rate: 20/min, burst: 10 }
+      rest_api:
+        allowed_namespaces: [wp/v2, oembed/1.0]
+    # Flip `enabled` and save: the reload puts the blog in maintenance (503 + Retry-After)
+    # for everyone but allow_ips.
+    maintenance: { enabled: false, allow_ips: [172.30.0.1/32], retry_after: 15m }

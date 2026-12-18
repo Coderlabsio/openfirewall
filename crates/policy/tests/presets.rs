@@ -43,6 +43,8 @@ fn decide(
     let uri: Uri = target.parse().unwrap();
     let head = RequestHead {
         peer: "127.0.0.1".parse().unwrap(),
+        proxied_client: None,
+        client_cert: false,
         method: &method,
         uri: &uri,
         version: Version::HTTP_11,

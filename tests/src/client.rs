@@ -70,14 +70,34 @@ pub async fn send_tls(
     root: CertificateDer<'static>,
     request: Request<Full<Bytes>>,
 ) -> std::io::Result<Reply> {
+    send_tls_as(addr, server_name, root, None, request).await
+}
+
+/// A client certificate chain and its key, for mTLS.
+pub type ClientIdentity = (
+    Vec<CertificateDer<'static>>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+);
+
+/// Like [`send_tls`], presenting `identity` as the client certificate when given.
+pub async fn send_tls_as(
+    addr: SocketAddr,
+    server_name: &str,
+    root: CertificateDer<'static>,
+    identity: Option<ClientIdentity>,
+    request: Request<Full<Bytes>>,
+) -> std::io::Result<Reply> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(root).unwrap();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        .with_root_certificates(roots);
+    let config = match identity {
+        Some((chain, key)) => builder.with_client_auth_cert(chain, key).unwrap(),
+        None => builder.with_no_client_auth(),
+    };
     let connector = TlsConnector::from(Arc::new(config));
     let stream = TcpStream::connect(addr).await?;
     let name = ServerName::try_from(server_name.to_owned()).unwrap();

@@ -6,6 +6,7 @@ use super::names::{name_problems, valid_name};
 use super::policy_rules::check_policy;
 use super::response_rules::{check_global_responses, check_site_responses};
 use super::upstream_rules::check_upstream;
+use crate::model::ClientAuthMode;
 use crate::model::{Limits, OnUntrusted, RequestLimits};
 use crate::values::UpstreamRef;
 use crate::{Config, Violation};
@@ -31,6 +32,25 @@ fn check_listeners(config: &Config, out: &mut Vec<Violation>) {
     check_names("listener", config.listeners.iter().map(|l| l.name.as_str()), out);
     let has_trusted_proxies = !config.client_ip.trusted_proxies.is_empty();
     let mut bound = HashSet::new();
+    if config.listeners.iter().any(|l| l.proxy_protocol) && config.client_ip.trusted_proxies.is_empty() {
+        out.push(Violation::Invalid {
+            scope: "listeners".to_owned(),
+            problem: "`proxy_protocol: true` needs the load balancer in `client_ip.trusted_proxies`"
+                .to_owned(),
+        });
+    }
+    for listener in &config.listeners {
+        let Some(settings) = listener.tls.settings() else {
+            continue;
+        };
+        let auth = &settings.client_auth;
+        if auth.mode != ClientAuthMode::Off && auth.ca_file.is_none() {
+            out.push(Violation::Invalid {
+                scope: format!("listener {:?}", listener.name),
+                problem: "`client_auth` needs `ca_file` unless `mode: off`".to_owned(),
+            });
+        }
+    }
     for listener in &config.listeners {
         let name = || listener.name.clone();
         if listener.bind.is_empty() {

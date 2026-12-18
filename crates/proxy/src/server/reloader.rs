@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use openfirewall_config::Config;
-use openfirewall_config::model::{Limits, Listener, Logging};
+use openfirewall_config::model::{Admin, Limits, Listener, Logging};
 use tokio::sync::Mutex;
 
+use crate::metrics::METRICS;
 use crate::runtime::SharedRuntime;
 use crate::{ProxyError, Runtime};
 
@@ -24,6 +25,7 @@ pub(crate) struct StartupSettings {
     pub(crate) listeners: Vec<Listener>,
     pub(crate) logging: Logging,
     pub(crate) max_connections: u32,
+    pub(crate) admin: Option<Admin>,
 }
 
 impl StartupSettings {
@@ -33,6 +35,7 @@ impl StartupSettings {
             listeners: config.listeners.clone(),
             logging: config.logging,
             max_connections,
+            admin: config.admin,
         }
     }
 }
@@ -64,10 +67,23 @@ impl Reloader {
     }
 
     pub(crate) async fn reload(&self) -> Result<(), ProxyError> {
+        let result = self.reload_inner().await;
+        let counter = if result.is_ok() {
+            &METRICS.reloads_ok
+        } else {
+            &METRICS.reloads_failed
+        };
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        result
+    }
+
+    async fn reload_inner(&self) -> Result<(), ProxyError> {
         let _guard = self.inner.lock.lock().await;
         let (config, runtime) = load(self.inner.config_path.clone()).await?;
         if StartupSettings::of(&config) != self.inner.startup {
-            tracing::warn!("listeners, logging and max_connections changes take effect after a restart");
+            tracing::warn!(
+                "listeners, logging, admin and max_connections changes take effect after a restart"
+            );
         }
         let sites = runtime.snapshot.sites.len();
         let runtime = Arc::new(runtime);

@@ -10,7 +10,7 @@ use openfirewall_openapi::{HeadInput, Location, Operation};
 
 use crate::presets::Declared;
 use crate::site_policy::{ApiProfile, limiter_key};
-use crate::{BodyRules, FieldScan, RateLimiter, RequestHead, Route, SitePolicy};
+use crate::{BodyRules, CompiledWebRoute, FieldScan, RateLimiter, RequestHead, Route, SitePolicy};
 
 /// What a site decided about a request head.
 #[derive(Debug, Clone)]
@@ -65,6 +65,12 @@ impl SitePolicy {
             }
         };
         out.route = Some(route);
+        if let (Route::Cms(area), Some(cms)) = (route, self.wordpress())
+            && let Err((reason, wait)) = cms.check(area, head, client)
+        {
+            out.retry_after = wait.map(retry_seconds);
+            return out.refuse(reason);
+        }
         let operation = match route {
             Route::Operation(operation) => Some(operation),
             _ => None,
@@ -85,6 +91,12 @@ impl SitePolicy {
             limits = limits.or(operation.details.extension.limits);
             out.mode = operation.details.extension.mode;
         }
+        if let Route::Web(web) = route {
+            limits = limits.or(RequestLimits {
+                body_bytes: web.body().and_then(|body| body.max),
+                request_timeout: None,
+            });
+        }
         limits = limits.or(self.limits);
         if let Some(bytes) = limits.body_bytes {
             out.body.limit = bytes.bytes();
@@ -97,11 +109,23 @@ impl SitePolicy {
             return out.refuse(reason);
         }
         out.body.forbidden = self.presets.forbidden_fields();
+        if self.wordpress().is_some() {
+            out.body.forbidden = if out.body.forbidden.is_empty() {
+                &crate::wordpress::FORBIDDEN_FIELDS
+            } else {
+                &crate::wordpress::FORBIDDEN_FIELDS_WITH_OVERRIDE
+            };
+        }
         if !out.body.forbidden.is_empty() && head.body.present() {
             out.body.fields = field_scan(head.headers);
         }
         if let (Some(operation), Some(api)) = (operation, self.api())
             && let Err(reason) = check_operation(head, path, operation, api, &mut out)
+        {
+            return out.refuse(reason);
+        }
+        if let Route::Web(web) = route
+            && let Err(reason) = check_web_body(head, web)
         {
             return out.refuse(reason);
         }
@@ -116,7 +140,7 @@ impl SitePolicy {
             .filter_map(|s| s.rate_limiter)
             .chain(op_limiter);
         if let Some(wait) = first_wait(limiters, head, client) {
-            out.retry_after = Some(wait.as_secs() + u64::from(wait.subsec_nanos() > 0));
+            out.retry_after = Some(retry_seconds(wait));
             return out.refuse(Reason::RateLimited);
         }
         out
@@ -209,4 +233,28 @@ fn field_scan(headers: &http::HeaderMap) -> FieldScan {
         }
         _ => FieldScan::None,
     }
+}
+
+/// A `web` route accepts a body only of a declared media type.
+fn check_web_body(head: &RequestHead<'_>, route: &CompiledWebRoute) -> Result<(), Reason> {
+    if !head.body.present() {
+        return Ok(());
+    }
+    let declared = route.body().ok_or(Reason::ContentTypeNotAllowed)?;
+    let media = head
+        .headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(MediaType::parse)
+        .ok_or(Reason::ContentTypeNotAllowed)?;
+    if declared.content_types.iter().any(|t| t == media.essence()) {
+        Ok(())
+    } else {
+        Err(Reason::ContentTypeNotAllowed)
+    }
+}
+
+/// A wait rounded up to whole seconds, for `Retry-After`.
+fn retry_seconds(wait: Duration) -> u64 {
+    wait.as_secs() + u64::from(wait.subsec_nanos() > 0)
 }

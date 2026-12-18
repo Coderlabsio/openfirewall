@@ -39,6 +39,10 @@ pub enum Reason {
     /// The client address is not allowed (e.g. a connection from outside `trusted_proxies`
     /// with `on_untrusted: reject`).
     IpDenied,
+    /// A site gate (`pre_rules`) refused the request: wrong client address or missing secret.
+    GateDenied,
+    /// The site is in maintenance mode and the client is not on its `allow_ips`.
+    Maintenance,
     /// No connection could be made to the upstream, or it failed mid-request.
     UpstreamUnavailable,
     /// The upstream did not send response headers in time.
@@ -46,6 +50,35 @@ pub enum Reason {
 }
 
 impl Reason {
+    /// Every reason, in a stable order (for metrics).
+    pub const ALL: [Self; 19] = [
+        Self::HostUnknown,
+        Self::PathNotDeclared,
+        Self::MethodNotAllowed,
+        Self::UpgradeNotAllowed,
+        Self::ParamUnknown,
+        Self::ParamInvalid,
+        Self::ContentTypeNotAllowed,
+        Self::BodySchemaInvalid,
+        Self::BodyTooLarge,
+        Self::SecurityMissing,
+        Self::RateLimited,
+        Self::NormalizationFailed,
+        Self::SmugglingSuspected,
+        Self::UriTooLong,
+        Self::IpDenied,
+        Self::GateDenied,
+        Self::Maintenance,
+        Self::UpstreamUnavailable,
+        Self::UpstreamTimeout,
+    ];
+
+    /// The position in [`Reason::ALL`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|reason| *reason == self).unwrap_or(0)
+    }
+
     /// Stable `snake_case` code used in logs.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -65,6 +98,8 @@ impl Reason {
             Self::SmugglingSuspected => "smuggling_suspected",
             Self::UriTooLong => "uri_too_long",
             Self::IpDenied => "ip_denied",
+            Self::GateDenied => "gate_denied",
+            Self::Maintenance => "maintenance",
             Self::UpstreamUnavailable => "upstream_unavailable",
             Self::UpstreamTimeout => "upstream_timeout",
         }
@@ -86,8 +121,9 @@ impl Reason {
             Self::UriTooLong | Self::BodyTooLarge => ReasonClass::TooLarge,
             Self::SecurityMissing => ReasonClass::Unauthorized,
             Self::RateLimited => ReasonClass::RateLimited,
-            Self::IpDenied => ReasonClass::Forbidden,
+            Self::IpDenied | Self::GateDenied => ReasonClass::Forbidden,
             Self::UpstreamUnavailable | Self::UpstreamTimeout => ReasonClass::UpstreamError,
+            Self::Maintenance => ReasonClass::Maintenance,
         }
     }
 }
@@ -130,6 +166,8 @@ mod tests {
             (Reason::SecurityMissing, "security_missing", "unauthorized"),
             (Reason::RateLimited, "rate_limited", "rate_limited"),
             (Reason::IpDenied, "ip_denied", "forbidden"),
+            (Reason::GateDenied, "gate_denied", "forbidden"),
+            (Reason::Maintenance, "maintenance", "maintenance"),
             (
                 Reason::UpstreamUnavailable,
                 "upstream_unavailable",
@@ -137,6 +175,14 @@ mod tests {
             ),
             (Reason::UpstreamTimeout, "upstream_timeout", "upstream_error"),
         ];
+        assert_eq!(
+            cases.len(),
+            Reason::ALL.len(),
+            "a reason is missing from the table or ALL"
+        );
+        for (index, reason) in Reason::ALL.iter().enumerate() {
+            assert_eq!(reason.index(), index);
+        }
         for (reason, code, class) in cases {
             assert_eq!(reason.as_str(), code);
             assert_eq!(reason.class().as_str(), class);

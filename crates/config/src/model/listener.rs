@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -17,6 +18,11 @@ pub struct Listener {
     /// TLS settings, or `off` for plain HTTP behind a trusted proxy or on an internal address.
     #[serde(default)]
     pub tls: ListenerTls,
+    /// Every connection starts with a PROXY protocol header (v1 or v2) from a load balancer
+    /// in `client_ip.trusted_proxies`; its source address is the client. Connections from
+    /// other peers, or without the header, are closed.
+    #[serde(default)]
+    pub proxy_protocol: bool,
 }
 
 fn default_protocols() -> Vec<AlpnProtocol> {
@@ -76,6 +82,36 @@ pub struct TlsSettings {
     /// Lowest TLS version accepted.
     #[serde(default)]
     pub min_version: TlsVersion,
+    /// Client certificates (mTLS), e.g. a CDN's authenticated origin pulls.
+    #[serde(default)]
+    pub client_auth: ClientAuth,
+}
+
+/// Whether clients present certificates, and who must have signed them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientAuth {
+    /// `off`, `optional` (a certificate, if sent, must verify; sites gate on it with
+    /// `require_client_cert`) or `required` (no certificate, no handshake).
+    #[serde(default)]
+    pub mode: ClientAuthMode,
+    /// PEM file with the CA certificates client certificates must chain to. Relative to
+    /// the main file. Read at startup.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+/// See [`ClientAuth::mode`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientAuthMode {
+    /// No client certificates.
+    #[default]
+    Off,
+    /// Asked for, not required.
+    Optional,
+    /// Required.
+    Required,
 }
 
 /// A TLS protocol version. Write it quoted (`"1.2"`).

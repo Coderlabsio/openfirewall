@@ -1,4 +1,4 @@
-use openfirewall_config::model::SiteTls;
+use openfirewall_config::model::{Maintenance, SiteTls};
 use openfirewall_core::{Mode, SiteId};
 use openfirewall_responses::DenyPolicy;
 
@@ -23,4 +23,6 @@ pub struct CompiledSite {
     pub deny: DenyPolicy,
     /// Headers removed from and set on every response.
     pub response_headers: ResponseHeaderRules,
+    /// Maintenance mode, when enabled.
+    pub maintenance: Option<Maintenance>,
 }

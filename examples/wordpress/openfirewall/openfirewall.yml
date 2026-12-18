@@ -1,0 +1,28 @@
+version: 1
+
+listeners:
+  - name: public
+    bind: ["172.30.0.20:8080"]    # the container's own address; Docker publishes it on 127.0.0.1
+    tls: off                      # a demo: terminate TLS here (see tls-edge/) in production
+
+upstreams:
+  wordpress:
+    targets: [{ url: "http://wordpress:80" }]
+    host_header: preserve         # WordPress builds its links from Host
+
+defaults:
+  mode: enforce
+  limits:
+    body_bytes: 8MiB              # media uploads
+
+responses:
+  templates:
+    html: { file: pages/deny.html, content_type: "text/html; charset=utf-8" }
+  deny: { status: 404, template: html }
+  by_class:
+    rate_limited: { status: 429, template: html }
+    upstream_error: { status: 503, template: html }
+
+admin: { bind: "172.30.0.20:9900" }   # /metrics, /health, /ready
+
+include: ["sites/*.yml"]

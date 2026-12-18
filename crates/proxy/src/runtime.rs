@@ -1,10 +1,12 @@
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use arc_swap::ArcSwap;
 use openfirewall_config::Config;
 use openfirewall_policy::{Snapshot, compile};
 
 use crate::ProxyError;
+use crate::metrics::{METRICS, RuntimeMetrics};
 use crate::tls::CertStore;
 use crate::upstream::UpstreamClients;
 
@@ -17,6 +19,10 @@ pub struct Runtime {
     pub(crate) snapshot: Snapshot,
     pub(crate) certs: CertStore,
     pub(crate) clients: UpstreamClients,
+    /// `certificates.expiry_warning`.
+    pub(crate) expiry_warning: Duration,
+    /// Counters this runtime records into.
+    pub(crate) metrics: RuntimeMetrics,
 }
 
 /// The live runtime, swapped atomically on reload. Readers never lock.
@@ -31,11 +37,19 @@ impl Runtime {
     pub fn build(config: &Config) -> Result<Self, ProxyError> {
         let snapshot = compile(config)?;
         let certs = CertStore::load(&snapshot)?;
+        let expiry_warning = config.certificates.expiry_warning.get();
+        certs.warn_expiring(expiry_warning, SystemTime::now());
         let clients = UpstreamClients::new(&snapshot)?;
+        let metrics = METRICS.resolve(
+            snapshot.sites.iter().map(|site| site.id.as_str()),
+            snapshot.upstreams.iter().map(|upstream| upstream.name.as_str()),
+        );
         Ok(Self {
             snapshot,
             certs,
             clients,
+            expiry_warning,
+            metrics,
         })
     }
 
