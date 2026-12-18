@@ -4,6 +4,7 @@ Standard library only, in-memory storage. It is described by openapi.yml next to
 """
 
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -80,6 +81,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        # Which replica answered, and a technology header OpenFirewall strips by default.
+        self.send_header("X-Replica", os.environ.get("REPLICA", "api"))
+        self.send_header("X-Powered-By", "Python")
         self.end_headers()
         self.wfile.write(data)
 

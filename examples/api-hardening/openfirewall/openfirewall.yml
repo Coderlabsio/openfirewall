@@ -1,0 +1,42 @@
+version: 1
+
+listeners:
+  - name: internal
+    bind: ["0.0.0.0:8080"]
+    tls: off
+
+# Docker publishes port 8080 through its own gateway, so every request arrives from a private
+# address. Trusting those ranges lets plain HTTP listen here; in production put TLS here or
+# list only your real proxy (see examples/behind-proxy and examples/tls-edge).
+client_ip:
+  trusted_proxies:
+    - cidr: 172.16.0.0/12
+    - cidr: 192.168.0.0/16
+  sources: [x-forwarded-for]
+  on_untrusted: use_peer_addr
+
+upstreams:
+  todo:
+    targets:
+      - url: http://api-1:8000
+      - url: http://api-2:8000
+    balance: first_healthy          # api-1 while it is healthy, then api-2
+    health_check: { path: /health, interval: 2s, timeout: 1s, unhealthy_after: 2, healthy_after: 2 }
+    timeouts: { connect: 2s, response_headers: 10s }
+
+defaults:
+  limits:
+    body_bytes: 64KiB
+  response_headers:                 # Server and X-Powered-By are stripped by default
+    add: { X-Content-Type-Options: nosniff }
+
+responses:
+  templates:
+    json: { file: pages/deny.json, content_type: application/json }
+  deny: { status: 404, template: json }
+
+logging:
+  format: json
+  decisions: all
+
+include: ["sites/*.yml"]

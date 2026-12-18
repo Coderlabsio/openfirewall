@@ -26,6 +26,12 @@ upstreams:
       - url: "http://app:${ENV:APP_PORT}"
     timeouts: { connect: 5s, response_headers: 60s, idle: 75s }
     host_header: preserve
+    protocol: http1               # http1 | http2 (h2c on http://, ALPN h2 on https://)
+    balance: round_robin          # round_robin | first_healthy
+    health_check: { path: /health, interval: 10s, timeout: 2s, unhealthy_after: 3, healthy_after: 2 }
+  # payments:
+  #   targets: [{ url: "https://payments.internal:8443" }]
+  #   tls: { ca_file: certs/internal-ca.pem, server_name: payments.internal }   # verify: false is warned about
 
 defaults:
   mode: enforce                   # enforce | monitor (log would_deny, block nothing); sites may override
@@ -36,6 +42,11 @@ defaults:
     idle_timeout: 75s
     handshake_timeout: 10s
     max_connections: 10000
+    body_bytes: 10MiB             # sites, rules and operations may lower or raise it
+    # request_timeout: 60s        # whole request, body included; else timeouts.response_headers
+  response_headers:
+    strip: [Server, X-Powered-By, X-AspNet-Version, X-AspNetMvc-Version, X-Generator, X-Runtime]   # the default
+    add: { X-Content-Type-Options: nosniff }
 
 # Deny responses. Default for every deny: 404 with an empty body, so a client cannot tell
 # an undeclared path from a forbidden one. Precedence: site by_class > global by_class >
@@ -46,7 +57,7 @@ responses:
     html: { file: pages/deny.html, content_type: "text/html; charset=utf-8" }
     json: { file: pages/deny.json, content_type: application/json }
   deny: { status: 404, template: html }
-  by_class:                       # not_declared | invalid_request | too_large | forbidden | upstream_error
+  by_class:                       # not_declared | invalid_request | too_large | unauthorized | forbidden | rate_limited | upstream_error
     forbidden: { status: 403, headers: { Cache-Control: no-store } }
 
 logging:

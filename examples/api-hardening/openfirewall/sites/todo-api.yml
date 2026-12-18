@@ -1,0 +1,20 @@
+version: 1
+sites:
+  - name: todo-api
+    hosts: ["api.localhost", "localhost"]
+    upstream: todo
+    presets: [fastapi]              # /docs, /redoc, /openapi.json never reach the API
+    policy:
+      type: api
+      # Relative to this file: examples/todo-api/openapi.yml (mounted at /todo-api in the container).
+      # createTodo carries x-openfirewall: body_bytes 4KiB and 30 requests/min per client.
+      openapi:
+        spec: ../../../todo-api/openapi.yml
+        unknown_query_params: reject
+    response_headers:
+      add: { Cache-Control: no-store }
+    responses:
+      by_class:                     # a demo shows the reason; keep expose_reason off in production
+        invalid_request: { status: 400, template: json, expose_reason: true }
+        too_large: { status: 413, template: json, expose_reason: true }
+        rate_limited: { status: 429, template: json, expose_reason: true }

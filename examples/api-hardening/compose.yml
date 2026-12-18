@@ -1,0 +1,33 @@
+# OpenFirewall → two replicas of the Todo API, with request validation, rate limiting,
+# a framework preset, response header rewriting and health-checked failover.
+name: openfirewall-api-hardening
+
+services:
+  openfirewall:
+    build: { context: ../.. }
+    image: openfirewall:local
+    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - ./openfirewall:/config:ro
+      - ../todo-api/openapi.yml:/todo-api/openapi.yml:ro   # the API contract
+    networks: [front, back]
+    depends_on: [api-1, api-2]
+
+  api-1:
+    image: python:3.13-alpine
+    command: ["python", "-u", "/app/app.py"]
+    environment: { REPLICA: api-1 }
+    volumes: ["../todo-api:/app:ro"]
+    networks: [back]
+
+  api-2:
+    image: python:3.13-alpine
+    command: ["python", "-u", "/app/app.py"]
+    environment: { REPLICA: api-2 }
+    volumes: ["../todo-api:/app:ro"]
+    networks: [back]
+
+networks:
+  front: {}
+  back:
+    internal: true                  # the replicas are reachable only through OpenFirewall

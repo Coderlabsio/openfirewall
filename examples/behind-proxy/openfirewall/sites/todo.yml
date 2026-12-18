@@ -9,3 +9,7 @@ sites:
       openapi: { spec: ../../../todo-api/openapi.yml }
     responses:
       deny: { status: 404, template: json }
+      by_class:
+        invalid_request: { status: 400, template: json, expose_reason: true }   # bad parameters or body
+        too_large: { status: 413, template: json }
+        rate_limited: { status: 429, template: json }                          # with Retry-After

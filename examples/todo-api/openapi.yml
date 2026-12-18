@@ -34,6 +34,10 @@ paths:
                 items: { $ref: "#/components/schemas/Todo" }
     post:
       operationId: createTodo
+      # OpenFirewall settings for this operation: a small body limit and a rate limit per client.
+      x-openfirewall:
+        limits: { body_bytes: 4KiB }
+        rate_limit: { key: client_ip, rate: 30/min, burst: 10 }
       requestBody:
         required: true
         content:

@@ -11,9 +11,28 @@ sites:
         spec: ../specs/example-api.openapi.yml   # relative to this file; local and relative $refs only
         servers: use              # ignore (default) | use: prefix paths with servers[].url paths (/v1) | { override: /api }
         implicit_head: true       # every GET also allows HEAD
+        unknown_query_params: reject   # reject (default) | allow | strip (forward without them)
+        security: presence        # presence (default): declared credentials must be sent | off
+        validate:                 # all on by default
+          path_params: true
+          query_params: true
+          headers: true
+          cookies: true
+          request_body:
+            schema: true
+            json_max_bytes: 2MiB  # JSON bodies are buffered to validate them, up to this size
+            oversize: reject      # reject (default) | pass_unvalidated
       rules:                      # checked first, in order; the first match decides
         - { name: health, match: { path: /health, methods: [GET, HEAD] }, action: allow }
         - { name: no-delete, match: { path_prefix: /v1/users/, methods: [DELETE] }, action: deny }
+        # No `action`: only sets limits on what it matches (path, path_prefix or operation_id).
+        - name: slow-list
+          match: { operation_id: [listUsers] }
+          rate_limit: { key: client_ip, rate: 5/s, burst: 20 }
+    presets: [laravel]            # deny the framework's debug paths and method overrides
+    limits: { body_bytes: 1MiB, request_timeout: 30s }
+    response_headers:             # on top of defaults.response_headers
+      add: { Strict-Transport-Security: "max-age=31536000" }
     responses:                    # this site answers in JSON
       deny: { status: 404, template: json }
       by_class:

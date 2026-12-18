@@ -2,10 +2,30 @@ openapi: 3.1.0
 info: { title: Example API, version: 1.0.0 }
 servers:
   - url: https://api.example.com/v1
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
 paths:
   /users:
     get: { operationId: listUsers, responses: { "200": { description: ok } } }
-    post: { operationId: createUser, responses: { "201": { description: created } } }
+    post:
+      operationId: createUser
+      security: [{ bearer: [] }]           # checked for presence: Authorization: Bearer <token>
+      x-openfirewall:                      # per operation; on the path item it applies to all its operations
+        limits: { body_bytes: 16KiB, request_timeout: 10s }
+        rate_limit: { key: [client_ip, "header:authorization"], rate: 10/min, burst: 5 }
+        mode: enforce                      # or monitor, e.g. while rolling out a new operation
+        buffer: stream                     # stream (default) | full: check the whole body before forwarding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties: { name: { type: string, maxLength: 100 }, email: { type: string, format: email } }
+      responses: { "201": { description: created } }
   /users/me:
     get: { operationId: currentUser, responses: { "200": { description: ok } } }
   /users/{id}:
