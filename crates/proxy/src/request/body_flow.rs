@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use bytes::{Bytes, BytesMut};
 use http_body_util::BodyExt;
 use hyper::body::{Frame, Incoming};
@@ -33,10 +35,11 @@ pub(crate) async fn collect(
     mut body: Incoming,
     inspector: &mut BodyInspector<'_>,
     enforce: bool,
+    idle: Duration,
 ) -> Result<Collected, FlowEnd> {
     let mut frames = Vec::new();
-    while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|_| FlowEnd::Broken)?;
+    while let Some(frame) = next_frame(&mut body, idle).await {
+        let frame = frame.map_err(|()| FlowEnd::Broken)?;
         if let Some(data) = frame.data_ref()
             && let Err(reason) = inspector.feed(data)
         {
@@ -63,6 +66,14 @@ pub(crate) async fn collect(
     }
 }
 
+/// The next frame of the client's body; an error when it pauses longer than `idle`.
+async fn next_frame(body: &mut Incoming, idle: Duration) -> Option<Result<Frame<Bytes>, ()>> {
+    match tokio::time::timeout(idle, body.frame()).await {
+        Ok(frame) => frame.map(|frame| frame.map_err(|_| ())),
+        Err(_) => Some(Err(())),
+    }
+}
+
 /// The data of collected frames, joined.
 pub(crate) fn join_data(frames: Vec<Frame<Bytes>>) -> Bytes {
     let mut out = BytesMut::new();
@@ -84,6 +95,7 @@ pub(crate) async fn pump(
     tx: mpsc::Sender<Result<Frame<Bytes>, BodyError>>,
     enforce: bool,
     mut violation: Option<Reason>,
+    idle: Duration,
 ) -> FlowEnd {
     let mut held: Option<Frame<Bytes>> = None;
     let mut pending = prefix.into_iter().map(Ok).collect::<Vec<_>>().into_iter();
@@ -92,7 +104,7 @@ pub(crate) async fn pump(
         let next = match pending.next() {
             Some(frame) => Some(frame),
             None => match rest.as_mut() {
-                Some(body) => body.frame().await,
+                Some(body) => next_frame(body, idle).await,
                 None => None,
             },
         };

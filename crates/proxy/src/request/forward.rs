@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use http::header::{HOST, HeaderValue};
 use http::request::Parts;
@@ -11,7 +11,7 @@ use openfirewall_config::values::TargetUrl;
 use openfirewall_core::{Decision, Mode, Reason};
 use openfirewall_http::{ForwardingHeaders, Proto, remove_hop_by_hop};
 use openfirewall_policy::{BodyInspector, CompiledUpstream, Verdict};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::ConnInfo;
 use super::body::{ChannelBody, upstream_full};
@@ -41,6 +41,7 @@ enum Sent {
     Response(Response<Incoming>, Option<Reason>),
     Refused(Reason),
     Failed,
+    TimedOut,
 }
 
 /// Sends a request to the site's upstream, checking its body on the way, and streams the
@@ -55,20 +56,25 @@ pub(crate) async fn forward<'a>(request: Request<Incoming>, ctx: &ForwardContext
     let Some(parts) = upstream_parts(parts, ctx, upstream, target, proto) else {
         return failed(ctx, Reason::UpstreamUnavailable, None);
     };
-    let deadline = ctx
-        .verdict
-        .request_timeout
-        .unwrap_or_else(|| upstream.timeouts.response_headers.get());
+    // `request_timeout` bounds the whole exchange, body included. Without it, the response
+    // deadline starts once the body is sent, and the body may pause that long between reads.
+    let wait = upstream.timeouts.response_headers.get();
     let started = Instant::now();
     let mut inspector = ctx.verdict.body.inspector();
-    let sent = tokio::time::timeout(deadline, send(parts, body, length, &mut inspector, client, ctx)).await;
+    let exchange = send(parts, body, length, &mut inspector, client, ctx, wait);
+    let sent = match ctx.verdict.request_timeout {
+        Some(limit) => tokio::time::timeout(limit, exchange)
+            .await
+            .unwrap_or(Sent::TimedOut),
+        None => exchange.await,
+    };
     let trace = UpstreamTrace {
         name: &upstream.name,
         target,
         elapsed: started.elapsed(),
     };
     match sent {
-        Ok(Sent::Response(response, violation)) => {
+        Sent::Response(response, violation) => {
             let (mut parts, body) = response.into_parts();
             remove_hop_by_hop(&mut parts.headers);
             // The client's connection decides the version; hyper would echo an upstream's
@@ -80,16 +86,17 @@ pub(crate) async fn forward<'a>(request: Request<Incoming>, ctx: &ForwardContext
             };
             Outcome::forwarded(Response::from_parts(parts, body.boxed()), decision, trace)
         }
-        Ok(Sent::Refused(reason)) => {
+        Sent::Refused(reason) => {
             let deny = deny_context(ctx);
             Outcome::denied(reason, deny_response(&ctx.runtime.snapshot, reason, &deny))
         }
-        Ok(Sent::Failed) => failed(ctx, Reason::UpstreamUnavailable, Some(trace)),
-        Err(_) => failed(ctx, Reason::UpstreamTimeout, Some(trace)),
+        Sent::Failed => failed(ctx, Reason::UpstreamUnavailable, Some(trace)),
+        Sent::TimedOut => failed(ctx, Reason::UpstreamTimeout, Some(trace)),
     }
 }
 
-/// Reads and checks the body as its rules say, and sends the request.
+/// Reads and checks the body as its rules say, and sends the request. `wait` bounds each
+/// pause in the client's body and the wait for response headers once the body is sent.
 async fn send(
     parts: Parts,
     body: Incoming,
@@ -97,10 +104,11 @@ async fn send(
     inspector: &mut BodyInspector<'_>,
     client: &HttpClient,
     ctx: &ForwardContext<'_>,
+    wait: Duration,
 ) -> Sent {
     let enforce = ctx.verdict.mode != Some(Mode::Monitor);
     let (prefix, rest, violation) = if ctx.verdict.body.buffers() {
-        match collect(body, inspector, enforce).await {
+        match collect(body, inspector, enforce, wait).await {
             Ok(collected) => (collected.frames, collected.rest, collected.violation),
             Err(FlowEnd::Refused(reason)) => return Sent::Refused(reason),
             Err(_) => return Sent::Failed,
@@ -110,30 +118,51 @@ async fn send(
     };
     let Some(rest) = rest else {
         let request = Request::from_parts(parts, upstream_full(join_data(prefix)));
-        return match client.request(request).await {
-            Ok(response) => Sent::Response(response, violation),
-            Err(error) => {
-                tracing::debug!(request_id = ctx.request_id, error = %error, "upstream request failed");
-                Sent::Failed
-            }
+        return match tokio::time::timeout(wait, client.request(request)).await {
+            Ok(Ok(response)) => Sent::Response(response, violation),
+            Ok(Err(error)) => upstream_error(ctx, &error),
+            Err(_) => Sent::TimedOut,
         };
     };
     let (tx, rx) = mpsc::channel(CHANNEL_FRAMES);
     let request = Request::from_parts(parts, ChannelBody::new(rx, length).boxed());
+    let (body_sent, sent_signal) = oneshot::channel::<()>();
+    let streaming = async {
+        let end = pump(prefix, Some(rest), inspector, tx, enforce, violation, wait).await;
+        let _ = body_sent.send(());
+        end
+    };
     let (end, response) = tokio::join!(
-        pump(prefix, Some(rest), inspector, tx, enforce, violation),
-        client.request(request)
+        streaming,
+        response_after_body(client.request(request), sent_signal, wait)
     );
     match (end, response) {
         (FlowEnd::Refused(reason), _) => Sent::Refused(reason),
-        (FlowEnd::Done(violation), Ok(response)) => Sent::Response(response, violation),
+        (FlowEnd::Done(violation), Some(Ok(response))) => Sent::Response(response, violation),
         // The upstream answered before reading the whole body.
-        (FlowEnd::Broken, Ok(response)) => Sent::Response(response, None),
-        (_, Err(error)) => {
-            tracing::debug!(request_id = ctx.request_id, error = %error, "upstream request failed");
-            Sent::Failed
-        }
+        (FlowEnd::Broken, Some(Ok(response))) => Sent::Response(response, None),
+        (_, Some(Err(error))) => upstream_error(ctx, &error),
+        (_, None) => Sent::TimedOut,
     }
+}
+
+/// The response, with `wait` counted from the end of the body (or at once if it never
+/// ends normally). `None` when that runs out.
+async fn response_after_body<F, T>(response: F, body_sent: oneshot::Receiver<()>, wait: Duration) -> Option<T>
+where
+    F: Future<Output = T>,
+{
+    tokio::pin!(response);
+    tokio::select! {
+        answer = &mut response => return Some(answer),
+        _ = body_sent => {}
+    }
+    tokio::time::timeout(wait, response).await.ok()
+}
+
+fn upstream_error(ctx: &ForwardContext<'_>, error: &hyper_util::client::legacy::Error) -> Sent {
+    tracing::debug!(request_id = ctx.request_id, error = %error, "upstream request failed");
+    Sent::Failed
 }
 
 fn deny_context<'a>(ctx: &ForwardContext<'a>) -> DenyContext<'a> {

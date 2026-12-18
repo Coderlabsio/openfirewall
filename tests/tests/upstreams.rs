@@ -117,3 +117,104 @@ async fn https_upstream_is_verified_against_its_ca() {
     assert_eq!(backend.hits(), 1);
     server.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn a_slow_upload_is_not_cut_by_the_response_header_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let backend = Backend::start("app").await;
+    let fixture = Fixture::new(&format!(
+        "{LISTENER}upstreams:\n  app:\n    targets: [{{ url: 'http://{}' }}]\n    timeouts: {{ response_headers: 1s }}\nsites:\n  - {{ name: api, hosts: [api.test], upstream: app, policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n",
+        backend.addr
+    ));
+    let server = fixture.start().await;
+
+    // 2 s of upload in small chunks; the backend answers once it has the whole body.
+    let mut stream = tokio::net::TcpStream::connect(addr(&server)).await.unwrap();
+    stream
+        .write_all(b"POST /upload HTTP/1.1\r\nHost: api.test\r\nContent-Length: 10\r\n\r\n")
+        .await
+        .unwrap();
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        stream.write_all(b"xx").await.unwrap();
+    }
+    let mut answer = vec![0u8; 4096];
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    let answer = String::from_utf8_lossy(&answer[..read]);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert_eq!(backend.hits(), 1);
+    server.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn a_silent_upstream_times_out_with_504() {
+    use openfirewall_integration::client::request_with_body;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut open = Vec::new();
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            open.push(stream); // read nothing, answer nothing
+        }
+    });
+    let fixture = Fixture::new(&format!(
+        "{LISTENER}upstreams:\n  app:\n    targets: [{{ url: 'http://{silent}' }}]\n    timeouts: {{ response_headers: 500ms }}\nsites:\n  - {{ name: api, hosts: [api.test], upstream: app, policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n"
+    ));
+    let server = fixture.start().await;
+
+    let started = std::time::Instant::now();
+    let reply = send(addr(&server), request("GET", "/", &[("host", "api.test")])).await;
+    assert_eq!(reply.status, StatusCode::GATEWAY_TIMEOUT);
+    let reply = send(
+        addr(&server),
+        request_with_body("POST", "/", &[("host", "api.test")], "small body"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    server.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn health_checks_send_the_configured_host() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // A name-based virtual host: 200 only for its own name, 404 for anything else.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let picky = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let read = stream.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..read]).to_ascii_lowercase();
+                let answer: &[u8] = if head.contains("\r\nhost: api.example.com\r\n") {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"backend\":\"picky\"}\n"
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = stream.write_all(answer).await;
+            });
+        }
+    });
+    let other = Backend::start("other").await;
+    let fixture = Fixture::new(&format!(
+        "{LISTENER}upstreams:\n  app:\n    targets: [{{ url: 'http://{picky}' }}, {{ url: 'http://{}' }}]\n    balance: first_healthy\n    host_header: api.example.com\n    health_check: {{ path: /health, interval: 1s, timeout: 500ms, unhealthy_after: 1 }}\nsites:\n  - {{ name: api, hosts: [api.test], upstream: app, policy: {{ type: rules, rules: [{{ name: all, match: {{ path_prefix: / }}, action: allow }}] }} }}\n",
+        other.addr
+    ));
+    let server = fixture.start().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    let reply = send(addr(&server), request("GET", "/", &[("host", "api.test")])).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.echo()["backend"], "picky");
+    server.shutdown(Duration::from_secs(1)).await;
+}
