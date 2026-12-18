@@ -12,19 +12,25 @@ pub enum ReasonClass {
     InvalidRequest,
     /// The request exceeds a size limit.
     TooLarge,
+    /// Credentials the operation requires are missing.
+    Unauthorized,
     /// The client is not allowed.
     Forbidden,
+    /// The client sent too many requests.
+    RateLimited,
     /// The upstream failed or timed out.
     UpstreamError,
 }
 
 impl ReasonClass {
     /// Every class, in a stable order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::NotDeclared,
         Self::InvalidRequest,
         Self::TooLarge,
+        Self::Unauthorized,
         Self::Forbidden,
+        Self::RateLimited,
         Self::UpstreamError,
     ];
 
@@ -35,7 +41,9 @@ impl ReasonClass {
             Self::NotDeclared => "not_declared",
             Self::InvalidRequest => "invalid_request",
             Self::TooLarge => "too_large",
+            Self::Unauthorized => "unauthorized",
             Self::Forbidden => "forbidden",
+            Self::RateLimited => "rate_limited",
             Self::UpstreamError => "upstream_error",
         }
     }

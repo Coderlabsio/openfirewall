@@ -14,8 +14,22 @@ pub enum Reason {
     MethodNotAllowed,
     /// A protocol upgrade (`Upgrade` header, WebSocket) or a `CONNECT` tunnel. Never forwarded.
     UpgradeNotAllowed,
-    /// A query string where the site declares none.
+    /// An undeclared query parameter, a query string where the site declares none, or a
+    /// header or parameter refused by a framework preset.
     ParamUnknown,
+    /// A declared parameter is missing, repeated, or does not match its schema.
+    ParamInvalid,
+    /// The request body has a media type the operation does not declare, or the operation
+    /// declares no body.
+    ContentTypeNotAllowed,
+    /// The request body does not match its schema, cannot be parsed, or is missing.
+    BodySchemaInvalid,
+    /// The request body is larger than its limit.
+    BodyTooLarge,
+    /// None of the operation's declared security requirements is present.
+    SecurityMissing,
+    /// A rate limit was exceeded.
+    RateLimited,
     /// The path is not in canonical form (dot segments, `//`, encoded `/`, NUL…).
     NormalizationFailed,
     /// Ambiguous message framing or authority (CL+TE, repeated `Content-Length`…).
@@ -41,6 +55,12 @@ impl Reason {
             Self::MethodNotAllowed => "method_not_allowed",
             Self::UpgradeNotAllowed => "upgrade_not_allowed",
             Self::ParamUnknown => "param_unknown",
+            Self::ParamInvalid => "param_invalid",
+            Self::ContentTypeNotAllowed => "content_type_not_allowed",
+            Self::BodySchemaInvalid => "body_schema_invalid",
+            Self::BodyTooLarge => "body_too_large",
+            Self::SecurityMissing => "security_missing",
+            Self::RateLimited => "rate_limited",
             Self::NormalizationFailed => "normalization_failed",
             Self::SmugglingSuspected => "smuggling_suspected",
             Self::UriTooLong => "uri_too_long",
@@ -57,10 +77,15 @@ impl Reason {
             Self::HostUnknown | Self::PathNotDeclared | Self::MethodNotAllowed | Self::UpgradeNotAllowed => {
                 ReasonClass::NotDeclared
             }
-            Self::ParamUnknown | Self::NormalizationFailed | Self::SmugglingSuspected => {
-                ReasonClass::InvalidRequest
-            }
-            Self::UriTooLong => ReasonClass::TooLarge,
+            Self::ParamUnknown
+            | Self::ParamInvalid
+            | Self::ContentTypeNotAllowed
+            | Self::BodySchemaInvalid
+            | Self::NormalizationFailed
+            | Self::SmugglingSuspected => ReasonClass::InvalidRequest,
+            Self::UriTooLong | Self::BodyTooLarge => ReasonClass::TooLarge,
+            Self::SecurityMissing => ReasonClass::Unauthorized,
+            Self::RateLimited => ReasonClass::RateLimited,
             Self::IpDenied => ReasonClass::Forbidden,
             Self::UpstreamUnavailable | Self::UpstreamTimeout => ReasonClass::UpstreamError,
         }
@@ -90,6 +115,20 @@ mod tests {
                 "invalid_request",
             ),
             (Reason::UriTooLong, "uri_too_long", "too_large"),
+            (Reason::ParamInvalid, "param_invalid", "invalid_request"),
+            (
+                Reason::ContentTypeNotAllowed,
+                "content_type_not_allowed",
+                "invalid_request",
+            ),
+            (
+                Reason::BodySchemaInvalid,
+                "body_schema_invalid",
+                "invalid_request",
+            ),
+            (Reason::BodyTooLarge, "body_too_large", "too_large"),
+            (Reason::SecurityMissing, "security_missing", "unauthorized"),
+            (Reason::RateLimited, "rate_limited", "rate_limited"),
             (Reason::IpDenied, "ip_denied", "forbidden"),
             (
                 Reason::UpstreamUnavailable,
