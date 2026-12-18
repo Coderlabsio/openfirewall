@@ -7,7 +7,7 @@ use openfirewall_config::model::{Limits, LogDecisions};
 use openfirewall_core::{HostName, Reason};
 use openfirewall_responses::{DenyPolicy, RenderContext, RenderedResponse};
 
-use crate::{ClientIpResolver, CompiledSite, CompiledUpstream, HostRouter};
+use crate::{ClientIpResolver, CompiledSite, CompiledUpstream, HostRouter, ResponseHeaderRules};
 
 /// Everything needed to serve requests, compiled once per (re)load and never mutated
 /// afterwards (except upstream round-robin cursors).
@@ -27,6 +27,8 @@ pub struct Snapshot {
     pub log_decisions: LogDecisions,
     /// Deny responses for requests without a site (e.g. an upgrade to an unknown host).
     pub global_deny: DenyPolicy,
+    /// Response header rules for responses outside any site.
+    pub response_headers: ResponseHeaderRules,
     /// Spec and template files read to build this snapshot, for change watching.
     pub files: Vec<PathBuf>,
 }
@@ -69,6 +71,13 @@ impl Snapshot {
     #[must_use]
     pub fn route_server_name(&self, server_name: &str) -> Option<usize> {
         self.router.route(&HostName::parse(server_name).ok()?)
+    }
+
+    /// The response header rules of a site, or the global ones.
+    #[must_use]
+    pub fn response_headers(&self, site: Option<usize>) -> &ResponseHeaderRules {
+        site.and_then(|index| self.sites.get(index))
+            .map_or(&self.response_headers, |site| &site.response_headers)
     }
 
     /// The index of the site with this name.

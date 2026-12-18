@@ -3,6 +3,7 @@
 //! compiling.
 #![warn(missing_docs)]
 
+mod body_inspector;
 mod client_ip_resolver;
 mod compile;
 mod compiled_site;
@@ -10,24 +11,31 @@ mod compiled_upstream;
 mod error;
 mod evaluate;
 mod host_router;
+mod presets;
 mod proxy_preset_ranges;
+mod rate_limiter;
 mod request_head;
+mod response_headers;
 mod route;
 mod rule_set;
+mod site_check;
 mod site_policy;
 mod snapshot;
 mod static_profile;
 mod verdict;
 
+pub use body_inspector::{BodyInspector, BodyRules};
 pub use client_ip_resolver::ClientIpResolver;
 pub use compile::compile;
 pub use compiled_site::CompiledSite;
 pub use compiled_upstream::CompiledUpstream;
 pub use error::PolicyError;
 pub use host_router::HostRouter;
-pub use request_head::RequestHead;
+pub use rate_limiter::RateLimiter;
+pub use request_head::{BodyHint, RequestHead};
+pub use response_headers::ResponseHeaderRules;
 pub use route::Route;
-pub use rule_set::{RuleOutcome, RuleSet};
+pub use rule_set::{RuleOutcome, RuleSet, RuleSettings};
 pub use site_policy::SitePolicy;
 pub use snapshot::Snapshot;
 pub use static_profile::StaticProfile;

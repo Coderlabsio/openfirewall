@@ -1,8 +1,9 @@
 use std::net::IpAddr;
+use std::time::Duration;
 
 use openfirewall_core::{Decision, Mode};
 
-use crate::Route;
+use crate::{BodyRules, Route};
 
 /// The client as OpenFirewall sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +15,7 @@ pub struct ClientOrigin {
 }
 
 /// The result of evaluating one request head.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Verdict<'s> {
     /// The resolved client.
     pub client: ClientOrigin,
@@ -26,4 +27,14 @@ pub struct Verdict<'s> {
     pub mode: Option<Mode>,
     /// What declared the request, or the rule that denied it.
     pub route: Option<Route<'s>>,
+    /// The query string to forward instead of the original (undeclared parameters
+    /// stripped).
+    pub query: Option<String>,
+    /// What the body must respect while it is read.
+    pub body: BodyRules<'s>,
+    /// Deadline from the request head until the upstream's response headers. `None`: the
+    /// upstream's `timeouts.response_headers`.
+    pub request_timeout: Option<Duration>,
+    /// Seconds until a rate-limited client may retry.
+    pub retry_after: Option<u64>,
 }

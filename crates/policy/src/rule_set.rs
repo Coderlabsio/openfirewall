@@ -1,5 +1,7 @@
 use http::Method;
-use openfirewall_config::model::{Rule, RuleAction};
+use openfirewall_config::model::{RequestLimits, Rule, RuleAction};
+
+use crate::RateLimiter;
 
 /// A site's rules, checked in order; the first rule whose path and method match decides.
 #[derive(Debug, Default)]
@@ -10,10 +12,26 @@ pub struct RuleSet {
 #[derive(Debug)]
 struct CompiledRule {
     name: String,
-    path: RulePath,
+    /// `None` for limit-only rules that match by `operation_id`.
+    path: Option<RulePath>,
     /// Empty means every method.
     methods: Vec<Method>,
-    allow: bool,
+    /// `None` for rules that only set limits.
+    allow: Option<bool>,
+    operation_ids: Vec<String>,
+    limits: Option<RequestLimits>,
+    rate_limiter: Option<RateLimiter>,
+}
+
+/// A rule's settings for a request it matches.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleSettings<'r> {
+    /// The rule name.
+    pub name: &'r str,
+    /// Its limits.
+    pub limits: Option<RequestLimits>,
+    /// Its rate limiter.
+    pub rate_limiter: Option<&'r RateLimiter>,
 }
 
 #[derive(Debug)]
@@ -31,6 +49,8 @@ pub enum RuleOutcome<'r> {
         name: &'r str,
         /// `true` for `allow`, `false` for `deny`.
         allow: bool,
+        /// The rule names the path exactly (`path`, not `path_prefix`).
+        exact: bool,
     },
     /// No rule matched, but some rule's path did (with other methods).
     PathOnly,
@@ -45,11 +65,11 @@ impl RuleSet {
     pub fn new(rules: &[Rule]) -> Self {
         let rules = rules
             .iter()
-            .filter_map(|rule| {
+            .map(|rule| {
                 let path = match (&rule.matcher.path, &rule.matcher.path_prefix) {
-                    (Some(path), _) => RulePath::Exact(path.as_str().to_owned()),
-                    (None, Some(prefix)) => RulePath::Prefix(prefix.as_str().to_owned()),
-                    (None, None) => return None,
+                    (Some(path), _) => Some(RulePath::Exact(path.as_str().to_owned())),
+                    (None, Some(prefix)) => Some(RulePath::Prefix(prefix.as_str().to_owned())),
+                    (None, None) => None,
                 };
                 let methods = rule
                     .matcher
@@ -57,12 +77,15 @@ impl RuleSet {
                     .iter()
                     .filter_map(|m| Method::from_bytes(m.as_str().as_bytes()).ok())
                     .collect();
-                Some(CompiledRule {
+                CompiledRule {
                     name: rule.name.clone(),
                     path,
                     methods,
-                    allow: rule.action == RuleAction::Allow,
-                })
+                    allow: rule.action.map(|action| action == RuleAction::Allow),
+                    operation_ids: rule.matcher.operation_id.clone(),
+                    limits: rule.limits,
+                    rate_limiter: rule.rate_limit.as_ref().map(RateLimiter::new),
+                }
             })
             .collect();
         Self { rules }
@@ -73,17 +96,17 @@ impl RuleSet {
     pub fn evaluate(&self, method: &Method, decoded_path: &str) -> RuleOutcome<'_> {
         let mut path_only = false;
         for rule in &self.rules {
-            let path_matches = match &rule.path {
-                RulePath::Exact(path) => decoded_path == path,
-                RulePath::Prefix(prefix) => decoded_path.starts_with(prefix.as_str()),
+            let (Some(allow), Some(path)) = (rule.allow, &rule.path) else {
+                continue;
             };
-            if !path_matches {
+            if !path.matches(decoded_path) {
                 continue;
             }
             if rule.methods.is_empty() || rule.methods.contains(method) {
                 return RuleOutcome::Matched {
                     name: &rule.name,
-                    allow: rule.allow,
+                    allow,
+                    exact: matches!(path, RulePath::Exact(_)),
                 };
             }
             path_only = true;
@@ -95,13 +118,41 @@ impl RuleSet {
         }
     }
 
+    /// The limits and rate limits of every rule matching the request, in rule order.
+    pub fn settings<'r>(
+        &'r self,
+        method: &'r Method,
+        decoded_path: &'r str,
+        operation_id: Option<&'r str>,
+    ) -> impl Iterator<Item = RuleSettings<'r>> + 'r {
+        self.rules
+            .iter()
+            .filter(|rule| rule.limits.is_some() || rule.rate_limiter.is_some())
+            .filter(move |rule| {
+                let path = rule.path.as_ref().is_none_or(|path| path.matches(decoded_path));
+                let methods = rule.methods.is_empty() || rule.methods.contains(method);
+                let operation = rule.operation_ids.is_empty()
+                    || operation_id.is_some_and(|id| rule.operation_ids.iter().any(|o| o == id));
+                path && methods && operation
+            })
+            .map(|rule| RuleSettings {
+                name: &rule.name,
+                limits: rule.limits,
+                rate_limiter: rule.rate_limiter.as_ref(),
+            })
+    }
+
     /// One line per rule, for `openfirewall routes`.
     #[must_use]
     pub fn describe(&self) -> Vec<String> {
         self.rules
             .iter()
             .map(|rule| {
-                let action = if rule.allow { "allow" } else { "deny" };
+                let action = match rule.allow {
+                    Some(true) => "allow",
+                    Some(false) => "deny",
+                    None => "limit",
+                };
                 let methods = if rule.methods.is_empty() {
                     "*".to_owned()
                 } else {
@@ -112,12 +163,22 @@ impl RuleSet {
                         .join(",")
                 };
                 let path = match &rule.path {
-                    RulePath::Exact(path) => path.clone(),
-                    RulePath::Prefix(prefix) => format!("{prefix}*"),
+                    Some(RulePath::Exact(path)) => path.clone(),
+                    Some(RulePath::Prefix(prefix)) => format!("{prefix}*"),
+                    None => format!("operation {}", rule.operation_ids.join(",")),
                 };
                 format!("{action:<5} {methods:<12} {path}  (rule {})", rule.name)
             })
             .collect()
+    }
+}
+
+impl RulePath {
+    fn matches(&self, decoded_path: &str) -> bool {
+        match self {
+            Self::Exact(path) => decoded_path == path,
+            Self::Prefix(prefix) => decoded_path.starts_with(prefix.as_str()),
+        }
     }
 }
 
@@ -141,8 +202,11 @@ mod tests {
                 path: path.map(|p| UrlPath::parse(p).unwrap()),
                 path_prefix: prefix.map(|p| UrlPath::parse(p).unwrap()),
                 methods: methods.iter().map(|m| MethodName::parse(m).unwrap()).collect(),
+                operation_id: vec![],
             },
-            action,
+            action: Some(action),
+            limits: None,
+            rate_limit: None,
         }
     }
 
@@ -160,7 +224,11 @@ mod tests {
             rule("all-admin", None, Some("/admin/"), &[], RuleAction::Allow),
         ]);
         let get = Method::GET;
-        let matched = |name, allow| RuleOutcome::Matched { name, allow };
+        let matched = |name, allow| RuleOutcome::Matched {
+            name,
+            allow,
+            exact: name == "health",
+        };
         assert_eq!(rules.evaluate(&get, "/health"), matched("health", true));
         assert_eq!(rules.evaluate(&Method::POST, "/health"), RuleOutcome::PathOnly);
         assert_eq!(rules.evaluate(&get, "/admin/x"), matched("block-admin", false));

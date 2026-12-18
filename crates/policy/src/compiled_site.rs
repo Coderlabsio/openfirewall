@@ -2,7 +2,7 @@ use openfirewall_config::model::SiteTls;
 use openfirewall_core::{Mode, SiteId};
 use openfirewall_responses::DenyPolicy;
 
-use crate::SitePolicy;
+use crate::{ResponseHeaderRules, SitePolicy};
 
 /// A site ready to serve requests.
 #[derive(Debug)]
@@ -21,4 +21,6 @@ pub struct CompiledSite {
     pub policy: SitePolicy,
     /// How the site answers denied requests.
     pub deny: DenyPolicy,
+    /// Headers removed from and set on every response.
+    pub response_headers: ResponseHeaderRules,
 }

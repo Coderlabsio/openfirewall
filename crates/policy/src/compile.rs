@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
 use openfirewall_config::Config;
-use openfirewall_config::model::{HostHeader, Site, SiteResponses, UpstreamTimeouts};
+use openfirewall_config::model::{Site, SiteResponseHeaders, SiteResponses};
 use openfirewall_config::values::UpstreamRef;
 use openfirewall_core::SiteId;
 use openfirewall_responses::{DenyPolicy, Templates, load_templates};
 
 use crate::{
-    ClientIpResolver, CompiledSite, CompiledUpstream, HostRouter, PolicyError, SitePolicy, Snapshot,
+    ClientIpResolver, CompiledSite, CompiledUpstream, HostRouter, PolicyError, ResponseHeaderRules,
+    SitePolicy, Snapshot,
 };
 
 /// Compiles a validated configuration into a snapshot. Reads the OpenAPI documents and
@@ -20,15 +21,7 @@ pub fn compile(config: &Config) -> Result<Snapshot, PolicyError> {
     let mut upstreams: Vec<CompiledUpstream> = config
         .upstreams
         .iter()
-        .map(|(name, upstream)| {
-            let targets = upstream.targets.iter().map(|target| target.url.clone()).collect();
-            CompiledUpstream::new(
-                name.clone(),
-                targets,
-                upstream.timeouts,
-                upstream.host_header.clone(),
-            )
-        })
+        .map(|(name, upstream)| CompiledUpstream::new(name.clone(), upstream))
         .collect();
     let by_name: HashMap<String, usize> = upstreams
         .iter()
@@ -56,6 +49,10 @@ pub fn compile(config: &Config) -> Result<Snapshot, PolicyError> {
         client_ip: ClientIpResolver::new(&config.client_ip),
         limits: config.defaults.limits,
         log_decisions: config.logging.decisions,
+        response_headers: ResponseHeaderRules::new(
+            &config.defaults.response_headers,
+            &SiteResponseHeaders::default(),
+        ),
         global_deny: DenyPolicy::compile(&config.responses, &SiteResponses::default(), &templates, "")?,
         files,
     })
@@ -73,8 +70,9 @@ fn compile_site(
         tls: site.tls.clone(),
         mode: site.mode.unwrap_or(config.defaults.mode),
         policy_type: site.policy.type_name(),
-        policy: SitePolicy::compile(&site.name, &site.policy)?,
+        policy: SitePolicy::compile(site)?,
         deny: DenyPolicy::compile(&config.responses, &site.responses, templates, &site.name)?,
+        response_headers: ResponseHeaderRules::new(&config.defaults.response_headers, &site.response_headers),
     })
 }
 
@@ -93,11 +91,9 @@ fn upstream_index(
                 upstream: name.clone(),
             }),
         UpstreamRef::Url(url) => {
-            upstreams.push(CompiledUpstream::new(
+            upstreams.push(CompiledUpstream::direct(
                 format!("site:{}", site.name),
-                vec![url.clone()],
-                UpstreamTimeouts::default(),
-                HostHeader::default(),
+                url.clone(),
             ));
             Ok(upstreams.len() - 1)
         }

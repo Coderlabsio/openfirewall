@@ -13,6 +13,8 @@ pub enum Route<'s> {
     DirectoryIndex,
     /// An extensionless path of a `spa` site.
     SpaRoute,
+    /// A framework preset that refused the request, by name.
+    Preset(&'static str),
 }
 
 impl Route<'_> {
@@ -55,6 +57,7 @@ impl Route<'_> {
             Self::StaticFile => "static file".to_owned(),
             Self::DirectoryIndex => "directory index".to_owned(),
             Self::SpaRoute => "SPA route".to_owned(),
+            Self::Preset(name) => format!("preset {name}"),
         }
     }
 }

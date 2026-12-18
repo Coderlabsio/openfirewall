@@ -5,7 +5,7 @@ use std::path::Path;
 
 use http::{HeaderMap, Method, StatusCode, Uri, Version};
 use openfirewall_core::{Decision, Mode, Reason};
-use openfirewall_policy::{RequestHead, Snapshot, Verdict, compile};
+use openfirewall_policy::{BodyHint, RequestHead, Snapshot, Verdict, compile};
 use openfirewall_responses::RenderContext;
 
 const MAIN: &str = r#"
@@ -39,21 +39,34 @@ sites:
     hosts: [www.test]
     upstream: http://web
     mode: monitor
+    presets: [spring]
     policy: { type: spa, options: { asset_prefixes: [/assets/] } }
   - name: hooks
     hosts: [hooks.test]
     upstream: http://hooks
     policy:
       type: rules
-      rules: [{ name: github, match: { path: /github, methods: [POST] }, action: allow }]
+      rules:
+        - { name: github, match: { path: /github, methods: [POST] }, action: allow }
+        - { name: slow, match: { path: /github }, rate_limit: { key: client_ip, rate: 1/min } }
 "#;
 
 const SPEC: &str = r"
 openapi: 3.0.3
 info: { title: t, version: '1' }
 paths:
-  /todos: { get: { operationId: listTodos }, post: { operationId: createTodo } }
-  /todos/{id}: { get: { operationId: getTodo } }
+  /todos:
+    get: { operationId: listTodos }
+    post:
+      operationId: createTodo
+      x-openfirewall: { limits: { body_bytes: 100 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object } } }
+  /todos/{id}:
+    get:
+      operationId: getTodo
+      parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
 ";
 
 fn snapshot() -> (tempfile::TempDir, Snapshot) {
@@ -81,6 +94,16 @@ struct Req {
     peer: &'static str,
     version: Version,
     sni: Option<&'static str>,
+    body: BodyHint,
+}
+
+fn with_body(mut req: Req, length: u64, content_type: &'static str) -> Req {
+    req.body = BodyHint {
+        empty: false,
+        length: Some(length),
+    };
+    req.headers.push(("content-type", content_type));
+    req
 }
 
 fn req(method: &'static str, host: &'static str, target: &'static str) -> Req {
@@ -91,6 +114,7 @@ fn req(method: &'static str, host: &'static str, target: &'static str) -> Req {
         peer: "10.0.0.1",
         version: Version::HTTP_11,
         sni: None,
+        body: BodyHint::default(),
     }
 }
 
@@ -109,6 +133,8 @@ fn eval<'s>(snapshot: &'s Snapshot, req: &Req) -> Verdict<'s> {
         version: req.version,
         headers: Box::leak(Box::new(headers)),
         sni: req.sni,
+        body: req.body,
+        now: std::time::Instant::now(),
     };
     snapshot.evaluate(&head)
 }
@@ -122,7 +148,29 @@ fn decisions_table() {
     let long = Box::leak(format!("/todos/{}", "1".repeat(300)).into_boxed_str());
     let cases = [
         (req("GET", "api.test", "/todos"), allow),
-        (req("GET", "api.test", "/todos/7?x=1"), allow),
+        (req("GET", "api.test", "/todos/7?x=1"), deny(Reason::ParamUnknown)),
+        (req("GET", "api.test", "/todos/abc"), deny(Reason::ParamInvalid)),
+        (req("POST", "api.test", "/todos"), deny(Reason::BodySchemaInvalid)),
+        (
+            with_body(req("POST", "api.test", "/todos"), 2, "application/json"),
+            allow,
+        ),
+        (
+            with_body(req("POST", "api.test", "/todos"), 2, "text/plain"),
+            deny(Reason::ContentTypeNotAllowed),
+        ),
+        (
+            with_body(req("POST", "api.test", "/todos"), 101, "application/json"),
+            deny(Reason::BodyTooLarge),
+        ),
+        (
+            with_body(req("GET", "api.test", "/todos"), 2, "application/json"),
+            deny(Reason::ContentTypeNotAllowed),
+        ),
+        (
+            req("GET", "www.test", "/actuator/env"),
+            would(Reason::PathNotDeclared),
+        ),
         (req("HEAD", "api.test", "/todos/7"), allow),
         (req("GET", "api.test", "/health"), allow),
         (
@@ -151,6 +199,7 @@ fn decisions_table() {
             would(Reason::NormalizationFailed),
         ),
         (req("POST", "hooks.test", "/github"), allow),
+        (req("POST", "hooks.test", "/github"), deny(Reason::RateLimited)),
         (
             req("GET", "hooks.test", "/github"),
             deny(Reason::MethodNotAllowed),
@@ -240,6 +289,7 @@ fn deny_responses_follow_site_and_class() {
             request_id: "r",
             host: "api.test",
             timestamp: "t",
+            retry_after: None,
         };
         snapshot.respond(site, &context)
     };

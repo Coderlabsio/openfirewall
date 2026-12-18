@@ -1,7 +1,9 @@
+use openfirewall_config::values::HumanDuration;
 use openfirewall_core::{Decision, HostName, Mode, Reason};
 use openfirewall_http::{NormalizedPath, check_framing, is_upgrade_request, request_authority};
 
-use crate::{ClientOrigin, RequestHead, Route, Snapshot, Verdict};
+use crate::site_check::SiteOutcome;
+use crate::{BodyRules, ClientOrigin, RequestHead, Snapshot, Verdict};
 
 impl Snapshot {
     /// Runs a request head through the pipeline (PLAN §9) and returns the first refusal,
@@ -30,6 +32,10 @@ impl Snapshot {
             decision: Decision::Allow,
             mode: None,
             route: None,
+            query: None,
+            body: BodyRules::size_only(self.limits.body_bytes.bytes()),
+            request_timeout: self.limits.request_timeout.map(HumanDuration::get),
+            retry_after: None,
         };
         let site = match self.protocol_checks(head, &mut verdict) {
             Ok(site) => site,
@@ -38,11 +44,22 @@ impl Snapshot {
         if let Some(reason) = ip_denied {
             return deny(verdict, reason);
         }
-        let mode = self.sites.get(site).map_or(Mode::Enforce, |site| site.mode);
-        let (outcome, route) = self.site_outcome(site, head);
+        let site_mode = self.sites.get(site).map_or(Mode::Enforce, |site| site.mode);
+        let outcome = self.site_outcome(site, head, client.ip);
+        let mode = outcome.as_ref().ok().and_then(|o| o.mode).unwrap_or(site_mode);
         verdict.mode = Some(mode);
-        verdict.route = route;
-        verdict.decision = match (outcome, mode) {
+        let refusal = match outcome {
+            Ok(outcome) => {
+                verdict.route = outcome.route;
+                verdict.query = outcome.query;
+                verdict.body = outcome.body;
+                verdict.request_timeout = outcome.request_timeout;
+                verdict.retry_after = outcome.retry_after;
+                outcome.refusal
+            }
+            Err(reason) => Some(reason),
+        };
+        verdict.decision = match (refusal, mode) {
             (None, _) => Decision::Allow,
             (Some(reason), Mode::Monitor) => Decision::WouldDeny(reason),
             (Some(reason), Mode::Enforce) => Decision::Deny(reason),
@@ -76,22 +93,21 @@ impl Snapshot {
         Ok(site)
     }
 
-    /// The site's own checks: the refusal reason (if any) and the matching route.
-    fn site_outcome(&self, site: usize, head: &RequestHead<'_>) -> (Option<Reason>, Option<Route<'_>>) {
-        let Some(site) = self.sites.get(site) else {
-            return (Some(Reason::HostUnknown), None);
-        };
+    /// The site's own checks: request target length, normalization, then the site
+    /// policy. `Err` when the request never reached the policy.
+    fn site_outcome(
+        &self,
+        site: usize,
+        head: &RequestHead<'_>,
+        client: std::net::IpAddr,
+    ) -> Result<SiteOutcome<'_>, Reason> {
+        let site = self.sites.get(site).ok_or(Reason::HostUnknown)?;
         let target_len = head.uri.path_and_query().map_or(0, |pq| pq.as_str().len());
         if target_len as u64 > self.limits.uri_bytes.bytes() {
-            return (Some(Reason::UriTooLong), None);
+            return Err(Reason::UriTooLong);
         }
-        let Ok(path) = NormalizedPath::parse(head.uri.path()) else {
-            return (Some(Reason::NormalizationFailed), None);
-        };
-        match site.policy.evaluate(head.method, &path, head.uri.query()) {
-            Ok(route) => (None, Some(route)),
-            Err((reason, route)) => (Some(reason), route),
-        }
+        let path = NormalizedPath::parse(head.uri.path()).map_err(|_| Reason::NormalizationFailed)?;
+        Ok(site.policy.check(head, &path, &self.limits, client))
     }
 }
 
