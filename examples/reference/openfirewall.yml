@@ -43,7 +43,8 @@ defaults:
     handshake_timeout: 10s
     max_connections: 10000
     body_bytes: 10MiB             # sites, rules and operations may lower or raise it
-    # request_timeout: 60s        # whole request, body included; else timeouts.response_headers
+    # request_timeout: 60s        # whole request, body included. Without it, the upstream's
+    #                             # response_headers counts from the end of the body
   response_headers:
     strip: [Server, X-Powered-By, X-AspNet-Version, X-AspNetMvc-Version, X-Generator, X-Runtime]   # the default
     add: { X-Content-Type-Options: nosniff }
