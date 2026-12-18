@@ -9,7 +9,12 @@ publish.workspace = true
 
 [dependencies]
 openfirewall-config.workspace = true
+openfirewall-core.workspace = true
+openfirewall-http.workspace = true
 http.workspace = true
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 serde_norway.workspace = true
 thiserror.workspace = true
 

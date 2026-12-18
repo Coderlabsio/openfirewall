@@ -96,7 +96,8 @@ impl<'r> Documents<'r> {
         ))
     }
 
-    fn resolve(&mut self, from: &Located, reference: &str) -> Result<Located, SpecError> {
+    /// Resolves one `$ref` written in `from`'s file.
+    pub(crate) fn resolve(&mut self, from: &Located, reference: &str) -> Result<Located, SpecError> {
         let invalid = |problem: String| SpecError::invalid(&from.file, &from.pointer, problem);
         let (file_part, fragment) = reference.split_once('#').unwrap_or((reference, ""));
         if file_part.contains("://") || file_part.starts_with("//") || file_part.starts_with('/') {
@@ -109,7 +110,7 @@ impl<'r> Documents<'r> {
         let file = if file_part.is_empty() {
             from.file.clone()
         } else {
-            from.file.parent().unwrap_or(Path::new("/")).join(file_part)
+            normalize(&from.file.parent().unwrap_or(Path::new("/")).join(file_part))
         };
         let root = self.load(&file)?;
         let located = Located { file, root, pointer };
@@ -117,5 +118,36 @@ impl<'r> Documents<'r> {
             return Err(invalid(format!("$ref {reference:?} points to nothing")));
         }
         Ok(located)
+    }
+}
+
+/// Removes `.` and resolves `..` lexically, so one file always has one key.
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes() {
+        assert_eq!(
+            normalize(Path::new("/a/specs/../common/./x.yml")),
+            Path::new("/a/common/x.yml")
+        );
     }
 }

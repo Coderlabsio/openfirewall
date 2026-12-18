@@ -40,7 +40,15 @@ impl SegmentPattern {
     pub(crate) fn matches(&self, segment: &str) -> bool {
         match self {
             Self::Literal(text) => text == segment,
-            Self::Template(parts) => template_matches(parts, segment),
+            Self::Template(parts) => template_matches(parts, segment, &mut Vec::new()),
+        }
+    }
+
+    /// Like [`matches`](Self::matches), and pushes each parameter's value to `out`.
+    pub(crate) fn captures<'p, 's>(&'p self, segment: &'s str, out: &mut Vec<(&'p str, &'s str)>) -> bool {
+        match self {
+            Self::Literal(text) => text == segment,
+            Self::Template(parts) => template_matches(parts, segment, out),
         }
     }
 }
@@ -48,7 +56,7 @@ impl SegmentPattern {
 /// Each param takes the shortest non-empty text up to the next literal; the last literal
 /// must end the segment. Templates never have two params in a row, so this needs no
 /// backtracking.
-fn template_matches(parts: &[Part], segment: &str) -> bool {
+fn template_matches<'p, 's>(parts: &'p [Part], segment: &'s str, out: &mut Vec<(&'p str, &'s str)>) -> bool {
     let mut rest = segment;
     let mut index = 0;
     while let Some(part) = parts.get(index) {
@@ -59,9 +67,12 @@ fn template_matches(parts: &[Part], segment: &str) -> bool {
                 };
                 rest = after;
             }
-            Part::Param(_) => {
+            Part::Param(name) => {
                 let next = match parts.get(index + 1) {
-                    None => return !rest.is_empty(),
+                    None => {
+                        out.push((name, rest));
+                        return !rest.is_empty();
+                    }
                     Some(Part::Literal(text)) => text.as_str(),
                     Some(Part::Param(_)) => return false,
                 };
@@ -79,6 +90,7 @@ fn template_matches(parts: &[Part], segment: &str) -> bool {
                         _ => return false,
                     }
                 };
+                out.push((name, &rest[..end]));
                 rest = &rest[end..];
             }
         }

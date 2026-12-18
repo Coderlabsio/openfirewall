@@ -1,29 +1,22 @@
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
 use http::Method;
 use openfirewall_config::model::ServersMode;
 use serde_norway::Value;
 
 use crate::documents::{Documents, Located};
 use crate::json_pointer::{escape_token, key_text};
+use crate::operation_builder::{SpecContext, operations_of};
 use crate::route_tree::InsertError;
+use crate::schema_bundle::Dialect;
+use crate::security::{parse_security, security_schemes};
 use crate::server_prefixes::server_prefixes;
-use crate::{Operation, PathTemplate, RouteMatch, RouteTree, SpecError};
+use crate::{Operation, OperationDetails, PathTemplate, RouteMatch, RouteTree, Security, SpecError};
 
 /// Most operations one spec may declare, after server prefixes and implicit `HEAD`s.
 const MAX_OPERATIONS: usize = 10_000;
-
-/// Path item fields that are operations, in OpenAPI 3.0/3.1.
-const METHODS: [(&str, Method); 8] = [
-    ("get", Method::GET),
-    ("put", Method::PUT),
-    ("post", Method::POST),
-    ("delete", Method::DELETE),
-    ("options", Method::OPTIONS),
-    ("head", Method::HEAD),
-    ("patch", Method::PATCH),
-    ("trace", Method::TRACE),
-];
 
 /// A compiled OpenAPI document: its operations and the tree that finds them.
 #[derive(Debug)]
@@ -41,7 +34,17 @@ impl Spec {
         documents: &mut Documents<'_>,
     ) -> Result<Self, SpecError> {
         let root = documents.load(path)?;
-        check_version(&root, path)?;
+        let dialect = check_version(&root, path)?;
+        let schemes = security_schemes(&root, path)?;
+        let security = match root.get("security") {
+            Some(value) => parse_security(value, &schemes, path, "/security")?,
+            None => Security::default(),
+        };
+        let ctx = SpecContext {
+            dialect,
+            schemes,
+            security,
+        };
         let prefixes = server_prefixes(&root, servers, path)?;
         let mut spec = Self {
             operations: Vec::new(),
@@ -64,11 +67,18 @@ impl Spec {
                 pointer: format!("/paths/{}", escape_token(&key)),
             };
             let item = documents.follow(start)?;
-            for (method, operation_id) in operations_of(&item)? {
+            for (method, operation_id, details) in operations_of(documents, &item, &ctx)? {
                 for prefix in &prefixes {
                     let template = PathTemplate::parse(&format!("{prefix}{key}"))
                         .map_err(|problem| SpecError::invalid(path, &format!("/paths/{key}"), problem))?;
-                    spec.add(path, template, method.clone(), operation_id.clone(), false)?;
+                    let operation = Operation {
+                        method: method.clone(),
+                        path: template,
+                        operation_id: operation_id.clone(),
+                        implicit: false,
+                        details: details.clone(),
+                    };
+                    spec.add(path, operation)?;
                 }
             }
         }
@@ -106,14 +116,8 @@ impl Spec {
         self
     }
 
-    fn add(
-        &mut self,
-        file: &Path,
-        path: PathTemplate,
-        method: Method,
-        operation_id: Option<String>,
-        implicit: bool,
-    ) -> Result<(), SpecError> {
+    fn add(&mut self, file: &Path, operation: Operation) -> Result<(), SpecError> {
+        let (path, method, implicit) = (&operation.path, operation.method.clone(), operation.implicit);
         if self.operations.len() >= MAX_OPERATIONS {
             return Err(SpecError::Limit {
                 path: file.to_owned(),
@@ -122,7 +126,7 @@ impl Spec {
             });
         }
         let index = self.operations.len();
-        match self.tree.insert(&path, method.clone(), index) {
+        match self.tree.insert(path, method.clone(), index) {
             Ok(()) => {}
             Err(InsertError::Duplicate(_)) if implicit => return Ok(()),
             Err(InsertError::Duplicate(other)) => {
@@ -135,12 +139,7 @@ impl Spec {
                 return Err(SpecError::invalid(file, path.as_str(), problem));
             }
         }
-        self.operations.push(Operation {
-            method,
-            path,
-            operation_id,
-            implicit,
-        });
+        self.operations.push(operation);
         Ok(())
     }
 
@@ -152,43 +151,31 @@ impl Spec {
             .cloned()
             .collect();
         for get in gets {
-            self.add(file, get.path, Method::HEAD, get.operation_id, true)?;
+            // A HEAD has no body: only the parameters and security carry over.
+            let details = OperationDetails {
+                body: None,
+                ..(*get.details).clone()
+            };
+            let head = Operation {
+                method: Method::HEAD,
+                implicit: true,
+                details: Arc::new(details),
+                ..get
+            };
+            self.add(file, head)?;
         }
         Ok(())
     }
 }
 
-fn check_version(root: &Value, path: &Path) -> Result<(), SpecError> {
+fn check_version(root: &Value, path: &Path) -> Result<Dialect, SpecError> {
     let found = root.get("openapi").and_then(Value::as_str);
     match found {
-        Some(version) if version.starts_with("3.0.") || version.starts_with("3.1.") => Ok(()),
+        Some(version) if version.starts_with("3.0.") => Ok(Dialect::Oas30),
+        Some(version) if version.starts_with("3.1.") => Ok(Dialect::Oas31),
         _ => Err(SpecError::Version {
             path: path.to_owned(),
             found: found.map(str::to_owned),
         }),
     }
-}
-
-/// The operations of a resolved path item, with their `operationId`s.
-fn operations_of(item: &Located) -> Result<Vec<(Method, Option<String>)>, SpecError> {
-    let invalid = |problem: &str| SpecError::invalid(&item.file, &item.pointer, problem);
-    let Some(Value::Mapping(fields)) = item.value() else {
-        return Err(invalid("path item must be a mapping"));
-    };
-    let mut operations = Vec::new();
-    for (name, method) in METHODS {
-        let Some(operation) = fields.get(name) else {
-            continue;
-        };
-        if !operation.is_mapping() {
-            return Err(invalid("operation must be a mapping"));
-        }
-        let operation_id = match operation.get("operationId") {
-            None => None,
-            Some(Value::String(id)) => Some(id.clone()),
-            Some(_) => return Err(invalid("operationId must be a string")),
-        };
-        operations.push((method, operation_id));
-    }
-    Ok(operations)
 }

@@ -53,6 +53,16 @@ impl PathTemplate {
     pub(crate) fn segments(&self) -> &[SegmentPattern] {
         &self.segments
     }
+
+    /// The decoded value of each path parameter in a request matching this template.
+    #[must_use]
+    pub fn captures<'s>(&self, segments: &[&'s str]) -> Vec<(&str, &'s str)> {
+        let mut out = Vec::new();
+        for (pattern, segment) in self.segments.iter().zip(segments) {
+            pattern.captures(segment, &mut out);
+        }
+        out
+    }
 }
 
 impl fmt::Display for PathTemplate {
@@ -121,5 +131,10 @@ mod tests {
         assert_eq!(template.segments().len(), 3);
         assert_eq!(template.segments()[2], SegmentPattern::Literal(String::new()));
         assert!(template.segments()[1].matches("7"));
+        let template = PathTemplate::parse("/f/{name}.{ext}/{id}").unwrap();
+        assert_eq!(
+            template.captures(&["f", "a.b.json", "7"]),
+            [("name", "a"), ("ext", "b.json"), ("id", "7")]
+        );
     }
 }
