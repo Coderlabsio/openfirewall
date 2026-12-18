@@ -52,10 +52,16 @@ pub fn load_with_env(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> Resul
     for template in responses.templates.values_mut() {
         template.file = parent(&path).join(&template.file);
     }
+    let mut upstreams = global.upstreams;
+    for upstream in upstreams.values_mut() {
+        if let Some(ca_file) = upstream.tls.ca_file.as_mut() {
+            *ca_file = parent(&path).join(&*ca_file);
+        }
+    }
     let config = Config {
         listeners: global.listeners,
         client_ip: global.client_ip,
-        upstreams: global.upstreams,
+        upstreams,
         defaults: global.defaults,
         responses,
         logging: global.logging,

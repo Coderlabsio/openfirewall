@@ -105,7 +105,7 @@ fn loads_main_file_includes_and_expansions() {
     );
     assert!(openapi.implicit_head);
     assert_eq!(rules[0].matcher.methods[0].as_str(), "GET");
-    assert_eq!(rules[0].action, RuleAction::Allow);
+    assert_eq!(rules[0].action, Some(RuleAction::Allow));
     let Policy::Spa { options, .. } = &web.policy else {
         panic!("spa policy expected");
     };
@@ -141,6 +141,7 @@ fn rejects_unsupported_version() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one table of every expected violation")]
 fn collects_every_violation() {
     let dir = tempfile::tempdir().unwrap();
     let yaml = r#"
@@ -151,7 +152,7 @@ listeners:
   - { name: dup, bind: [] }
 client_ip: { on_untrusted: reject }
 upstreams:
-  empty: { targets: [] }
+  empty: { targets: [], health_check: { path: /h, interval: 1s, timeout: 2s } }
 defaults:
   limits: { header_bytes: 1KiB }
 responses:
@@ -169,6 +170,9 @@ sites:
       rules:
         - { name: r, match: { path: /a, path_prefix: /b }, action: allow }
         - { name: r, match: { methods: [GET] }, action: deny }
+        - { name: lim, match: { operation_id: [x] }, rate_limit: { key: client_ip, rate: 1/s } }
+        - { name: nothing, match: { path: /n } }
+    response_headers: { add: { Connection: x } }
 "#;
     write(dir.path(), "main.yml", yaml);
     let ConfigError::Invalid { violations } = load_with_env(&dir.path().join("main.yml"), &env).unwrap_err()
@@ -212,7 +216,30 @@ sites:
         Violation::InvalidRule {
             site: "b".into(),
             rule: "r".into(),
-            problem: "match needs exactly one of `path` and `path_prefix`".into(),
+            problem: "match takes `path` or `path_prefix`, not both".into(),
+        },
+        Violation::InvalidRule {
+            site: "b".into(),
+            rule: "r".into(),
+            problem: "a rule with an action needs `path` or `path_prefix`".into(),
+        },
+        Violation::InvalidRule {
+            site: "b".into(),
+            rule: "lim".into(),
+            problem: "`operation_id` needs a site of type `api`".into(),
+        },
+        Violation::InvalidRule {
+            site: "b".into(),
+            rule: "nothing".into(),
+            problem: "a rule needs an `action`, `limits` or `rate_limit`".into(),
+        },
+        Violation::Invalid {
+            scope: "upstream \"empty\"".into(),
+            problem: "health_check.timeout must be positive and at most the interval".into(),
+        },
+        Violation::Invalid {
+            scope: "site \"b\" response_headers".into(),
+            problem: "add: Connection is managed by OpenFirewall and cannot be set".into(),
         },
     ];
     for violation in &expected {

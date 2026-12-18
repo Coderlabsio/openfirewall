@@ -1,3 +1,4 @@
+use super::limit_rules::{limit_problems, rate_limit_problems};
 use super::names::name_problems;
 use crate::Violation;
 use crate::model::{Policy, Rule, Site, StaticOptions};
@@ -7,11 +8,14 @@ const MAX_EXTENSION_LEN: usize = 16;
 
 pub(super) fn check_policy(site: &Site, out: &mut Vec<Violation>) {
     let rules = site.policy.rules();
-    check_rules(&site.name, rules, out);
+    let is_api = matches!(site.policy, Policy::Api { .. });
+    check_rules(&site.name, rules, is_api, out);
     match &site.policy {
-        Policy::Rules { rules } if rules.is_empty() => out.push(Violation::EmptyRules {
-            site: site.name.clone(),
-        }),
+        Policy::Rules { rules } if !rules.iter().any(|rule| rule.action.is_some()) => {
+            out.push(Violation::EmptyRules {
+                site: site.name.clone(),
+            });
+        }
         Policy::Static { options, .. } | Policy::Spa { options, .. } => {
             check_static_options(&site.name, options, out);
         }
@@ -19,7 +23,7 @@ pub(super) fn check_policy(site: &Site, out: &mut Vec<Violation>) {
     }
 }
 
-fn check_rules(site: &str, rules: &[Rule], out: &mut Vec<Violation>) {
+fn check_rules(site: &str, rules: &[Rule], is_api: bool, out: &mut Vec<Violation>) {
     let problem = |rule: &str, problem: &str| Violation::InvalidRule {
         site: site.to_owned(),
         rule: rule.to_owned(),
@@ -33,14 +37,45 @@ fn check_rules(site: &str, rules: &[Rule], out: &mut Vec<Violation>) {
         out.push(problem(name, "name is used twice"));
     }
     for rule in rules {
-        let matcher = &rule.matcher;
-        if matcher.path.is_some() == matcher.path_prefix.is_some() {
-            out.push(problem(
-                &rule.name,
-                "match needs exactly one of `path` and `path_prefix`",
-            ));
+        for text in rule_problems(rule, is_api) {
+            out.push(problem(&rule.name, &text));
         }
     }
+}
+
+fn rule_problems(rule: &Rule, is_api: bool) -> Vec<String> {
+    let matcher = &rule.matcher;
+    let has_path = matcher.path.is_some() || matcher.path_prefix.is_some();
+    let has_operation = !matcher.operation_id.is_empty();
+    let mut problems = Vec::new();
+    if matcher.path.is_some() && matcher.path_prefix.is_some() {
+        problems.push("match takes `path` or `path_prefix`, not both".to_owned());
+    }
+    if rule.action.is_some() {
+        if !has_path {
+            problems.push("a rule with an action needs `path` or `path_prefix`".to_owned());
+        }
+        if has_operation {
+            problems.push("`operation_id` is only for rules without an action".to_owned());
+        }
+    } else {
+        if rule.limits.is_none() && rule.rate_limit.is_none() {
+            problems.push("a rule needs an `action`, `limits` or `rate_limit`".to_owned());
+        }
+        if !has_path && !has_operation {
+            problems.push("match needs `path`, `path_prefix` or `operation_id`".to_owned());
+        }
+    }
+    if has_operation && !is_api {
+        problems.push("`operation_id` needs a site of type `api`".to_owned());
+    }
+    if let Some(limits) = &rule.limits {
+        problems.extend(limit_problems(limits));
+    }
+    if let Some(limit) = &rule.rate_limit {
+        problems.extend(rate_limit_problems(limit));
+    }
+    problems
 }
 
 fn check_static_options(site: &str, options: &StaticOptions, out: &mut Vec<Violation>) {

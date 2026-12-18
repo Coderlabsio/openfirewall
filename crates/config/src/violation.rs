@@ -98,6 +98,13 @@ pub enum Violation {
         /// What is wrong.
         problem: String,
     },
+    /// A setting is malformed (upstream TLS, health check, limits, response headers…).
+    Invalid {
+        /// Where it is declared (`upstream "app" health_check`).
+        scope: String,
+        /// What is wrong.
+        problem: String,
+    },
     /// A numeric setting is out of its allowed range.
     OutOfRange {
         /// Dotted field path.
@@ -149,7 +156,9 @@ impl fmt::Display for Violation {
             Self::InvalidTemplate { template, problem } => {
                 write!(f, "responses.templates.{template}: {problem}")
             }
-            Self::InvalidResponse { scope, problem } => write!(f, "{scope}: {problem}"),
+            Self::InvalidResponse { scope, problem } | Self::Invalid { scope, problem } => {
+                write!(f, "{scope}: {problem}")
+            }
             Self::OutOfRange {
                 field,
                 value,

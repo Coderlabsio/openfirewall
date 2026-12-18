@@ -6,14 +6,20 @@ use std::path::PathBuf;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
-/// Where an upstream target listens: `http://host[:port]` or `unix:///absolute/path`.
+/// Where an upstream target listens: `http://host[:port]`, `https://host[:port]` or
+/// `unix:///absolute/path`.
 ///
 /// No path, query or credentials: the request path is forwarded unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub enum TargetUrl {
-    /// Plain HTTP/1.1 over TCP. `authority` always includes the port.
+    /// Plain HTTP over TCP. `authority` always includes the port.
     Http {
+        /// `host:port`, with IPv6 hosts in brackets.
+        authority: String,
+    },
+    /// HTTP over TLS. `authority` always includes the port.
+    Https {
         /// `host:port`, with IPv6 hosts in brackets.
         authority: String,
     },
@@ -27,8 +33,8 @@ pub enum TargetUrl {
 /// Why a target URL is invalid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TargetUrlError {
-    /// The scheme is not `http://` or `unix://`.
-    #[error("target {0:?} must start with http:// or unix://")]
+    /// The scheme is not `http://`, `https://` or `unix://`.
+    #[error("target {0:?} must start with http://, https:// or unix://")]
     Scheme(String),
     /// The URL has a path, query, fragment or credentials.
     #[error("target {0:?} must not contain a path, query, fragment or credentials")]
@@ -44,26 +50,61 @@ pub enum TargetUrlError {
 /// Longest host accepted in a target, same as a DNS name.
 const MAX_HOST_LEN: usize = 253;
 const HTTP_DEFAULT_PORT: u16 = 80;
+const HTTPS_DEFAULT_PORT: u16 = 443;
 
 impl TargetUrl {
     /// Parses a target URL.
     ///
     /// # Errors
-    /// Returns [`TargetUrlError`] if the URL is not one of the two accepted forms.
+    /// Returns [`TargetUrlError`] if the URL is not one of the accepted forms.
     pub fn parse(input: &str) -> Result<Self, TargetUrlError> {
         if let Some(path) = input.strip_prefix("unix://") {
             return parse_unix(input, path);
         }
-        let rest = input
-            .strip_prefix("http://")
-            .ok_or_else(|| TargetUrlError::Scheme(input.to_owned()))?;
+        let (rest, tls) = match (input.strip_prefix("http://"), input.strip_prefix("https://")) {
+            (Some(rest), _) => (rest, false),
+            (None, Some(rest)) => (rest, true),
+            (None, None) => return Err(TargetUrlError::Scheme(input.to_owned())),
+        };
         let authority = rest.strip_suffix('/').unwrap_or(rest);
         if authority.contains(['/', '?', '#', '@']) {
             return Err(TargetUrlError::Extra(input.to_owned()));
         }
-        let authority =
-            parse_authority(authority).ok_or_else(|| TargetUrlError::Authority(input.to_owned()))?;
-        Ok(Self::Http { authority })
+        let default_port = if tls {
+            HTTPS_DEFAULT_PORT
+        } else {
+            HTTP_DEFAULT_PORT
+        };
+        let authority = parse_authority(authority, default_port)
+            .ok_or_else(|| TargetUrlError::Authority(input.to_owned()))?;
+        Ok(if tls {
+            Self::Https { authority }
+        } else {
+            Self::Http { authority }
+        })
+    }
+
+    /// `host:port` for TCP targets.
+    #[must_use]
+    pub fn authority(&self) -> Option<&str> {
+        match self {
+            Self::Http { authority } | Self::Https { authority } => Some(authority),
+            Self::Unix { .. } => None,
+        }
+    }
+
+    /// The host of a TCP target, without brackets or port: the TLS server name.
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        let authority = self.authority()?;
+        let (host, _) = authority.rsplit_once(':')?;
+        Some(host.trim_start_matches('[').trim_end_matches(']'))
+    }
+
+    /// Whether the target uses TLS.
+    #[must_use]
+    pub fn is_tls(&self) -> bool {
+        matches!(self, Self::Https { .. })
     }
 }
 
@@ -77,19 +118,19 @@ fn parse_unix(input: &str, path: &str) -> Result<TargetUrl, TargetUrlError> {
 }
 
 /// Returns `host:port` with the default port filled in, or `None` if malformed.
-fn parse_authority(authority: &str) -> Option<String> {
+fn parse_authority(authority: &str, default_port: u16) -> Option<String> {
     if let Some(rest) = authority.strip_prefix('[') {
         let (ip, after) = rest.split_once(']')?;
         ip.parse::<Ipv6Addr>().ok()?;
         let port = match after {
-            "" => HTTP_DEFAULT_PORT,
+            "" => default_port,
             _ => parse_port(after.strip_prefix(':')?)?,
         };
         return Some(format!("[{ip}]:{port}"));
     }
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, parse_port(port)?),
-        None => (authority, HTTP_DEFAULT_PORT),
+        None => (authority, default_port),
     };
     valid_host(host).then(|| format!("{}:{port}", host.to_ascii_lowercase()))
 }
@@ -120,6 +161,7 @@ impl fmt::Display for TargetUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Http { authority } => write!(f, "http://{authority}"),
+            Self::Https { authority } => write!(f, "https://{authority}"),
             Self::Unix { path } => write!(f, "unix://{}", path.display()),
         }
     }
@@ -132,9 +174,9 @@ impl JsonSchema for TargetUrl {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "http://host[:port] or unix:///absolute/socket/path",
+            "description": "http://host[:port], https://host[:port] or unix:///absolute/socket/path",
             "type": "string",
-            "pattern": "^(http://[^/?#@]+/?|unix:///.+)$"
+            "pattern": "^(https?://[^/?#@]+/?|unix:///.+)$"
         })
     }
 }
@@ -152,12 +194,16 @@ mod tests {
             ("http://[::1]:9000", "http://[::1]:9000"),
             ("http://[::1]", "http://[::1]:80"),
             ("unix:///run/app.sock", "unix:///run/app.sock"),
+            ("https://app", "https://app:443"),
+            ("https://[::1]", "https://[::1]:443"),
         ];
         for (input, want) in ok {
             assert_eq!(TargetUrl::parse(input).unwrap().to_string(), want, "{input}");
         }
+        let https = TargetUrl::parse("https://[::1]:8443").unwrap();
+        assert_eq!((https.host(), https.is_tls()), (Some("::1"), true));
         let bad = [
-            "https://app",
+            "ftp://app",
             "app:80",
             "http://",
             "http://app/path",

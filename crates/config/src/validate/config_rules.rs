@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 
+use super::limit_rules::{check_response_headers, check_site_response_headers, limit_problems};
 use super::names::{name_problems, valid_name};
 use super::policy_rules::check_policy;
 use super::response_rules::{check_global_responses, check_site_responses};
-use crate::model::{Limits, OnUntrusted};
+use super::upstream_rules::check_upstream;
+use crate::model::{Limits, OnUntrusted, RequestLimits};
 use crate::values::UpstreamRef;
 use crate::{Config, Violation};
 
@@ -17,6 +19,7 @@ pub fn validate(config: &Config) -> Vec<Violation> {
     check_upstreams(config, &mut violations);
     check_sites(config, &mut violations);
     check_limits(&config.defaults.limits, &mut violations);
+    check_response_headers(&config.defaults.response_headers, &mut violations);
     check_global_responses(&config.responses, &mut violations);
     violations
 }
@@ -74,6 +77,7 @@ fn check_upstreams(config: &Config, out: &mut Vec<Violation>) {
                 upstream: name.clone(),
             });
         }
+        check_upstream(name, upstream, out);
     }
 }
 
@@ -95,6 +99,13 @@ fn check_sites(config: &Config, out: &mut Vec<Violation>) {
         }
         check_policy(site, out);
         check_site_responses(site, &config.responses.templates, out);
+        check_site_response_headers(&site.name, &site.response_headers, out);
+        for problem in limit_problems(&site.limits) {
+            out.push(Violation::Invalid {
+                scope: format!("site {:?} limits", site.name),
+                problem,
+            });
+        }
     }
 }
 
@@ -138,6 +149,16 @@ fn check_limits(limits: &Limits, out: &mut Vec<Violation>) {
             600_000,
         ),
     ];
+    let request = RequestLimits {
+        body_bytes: Some(limits.body_bytes),
+        request_timeout: limits.request_timeout,
+    };
+    for problem in limit_problems(&request) {
+        out.push(Violation::Invalid {
+            scope: "defaults.limits".to_owned(),
+            problem,
+        });
+    }
     for (field, value, min, max) in ranges {
         if !(min..=max).contains(&value) {
             out.push(Violation::OutOfRange {

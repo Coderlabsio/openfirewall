@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use openfirewall_core::Mode;
 
-use super::{Policy, SiteResponses};
+use super::{Policy, Preset, RequestLimits, SiteResponseHeaders, SiteResponses};
 use crate::values::{HostPattern, UpstreamRef};
 
 /// A protected application, selected by host.
@@ -26,6 +26,15 @@ pub struct Site {
     pub mode: Option<Mode>,
     /// What the site lets through.
     pub policy: Policy,
+    /// Framework hardening (`laravel`, `spring`, `php`…).
+    #[serde(default)]
+    pub presets: Vec<Preset>,
+    /// Limits for this site's requests. Default: `defaults.limits`.
+    #[serde(default)]
+    pub limits: RequestLimits,
+    /// Response headers to remove and add, on top of `defaults.response_headers`.
+    #[serde(default)]
+    pub response_headers: SiteResponseHeaders,
     /// Deny responses for this site.
     #[serde(default)]
     pub responses: SiteResponses,
