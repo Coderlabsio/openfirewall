@@ -5,12 +5,12 @@ use http::header::CONTENT_TYPE;
 use openfirewall_config::model::{Buffer, Limits, RequestLimits};
 use openfirewall_config::values::HumanDuration;
 use openfirewall_core::{Mode, Reason};
-use openfirewall_http::{NormalizedPath, parse_query};
+use openfirewall_http::{MediaType, NormalizedPath, parse_query};
 use openfirewall_openapi::{HeadInput, Location, Operation};
 
 use crate::presets::Declared;
 use crate::site_policy::{ApiProfile, limiter_key};
-use crate::{BodyRules, RateLimiter, RequestHead, Route, SitePolicy};
+use crate::{BodyRules, FieldScan, RateLimiter, RequestHead, Route, SitePolicy};
 
 /// What a site decided about a request head.
 #[derive(Debug, Clone)]
@@ -97,6 +97,9 @@ impl SitePolicy {
             return out.refuse(reason);
         }
         out.body.forbidden = self.presets.forbidden_fields();
+        if !out.body.forbidden.is_empty() && head.body.present() {
+            out.body.fields = field_scan(head.headers);
+        }
         if let (Some(operation), Some(api)) = (operation, self.api())
             && let Err(reason) = check_operation(head, path, operation, api, &mut out)
         {
@@ -142,10 +145,14 @@ impl SitePolicy {
             headers: &headers,
             query: &query,
         };
-        let keys: Vec<String> = parse_query(head.uri.query().unwrap_or_default()).map_or_else(
-            |_| Vec::new(),
-            |pairs| pairs.into_iter().map(|pair| pair.key).collect(),
-        );
+        let keys: Vec<String> = match parse_query(head.uri.query().unwrap_or_default()) {
+            Ok(pairs) => pairs.into_iter().map(|pair| pair.key).collect(),
+            // A query this parser refuses may still carry `_method` for a lenient one.
+            Err(_) => match self.presets.method_override_preset() {
+                Some(preset) => return Err((Reason::ParamUnknown, preset.as_str())),
+                None => Vec::new(),
+            },
+        };
         self.presets
             .check(path.decoded(), head.headers, &keys, &declared)
             .map_err(|(reason, preset)| (reason, preset.as_str()))
@@ -185,4 +192,21 @@ fn first_wait<'a>(
     limiters
         .filter_map(|limiter| limiter.check(client, head.headers, head.now).err())
         .max()
+}
+
+/// How to scan a body for forbidden form fields, from its `Content-Type`.
+fn field_scan(headers: &http::HeaderMap) -> FieldScan {
+    let media = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(MediaType::parse);
+    match media {
+        Some(media) if media.is_form() => FieldScan::Form,
+        Some(media) if media.is_multipart_form() => {
+            media.param("boundary").map_or(FieldScan::None, |boundary| {
+                FieldScan::Multipart(boundary.to_owned())
+            })
+        }
+        _ => FieldScan::None,
+    }
 }

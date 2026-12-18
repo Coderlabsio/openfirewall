@@ -65,6 +65,11 @@ impl Presets {
         }
     }
 
+    /// The first preset that refuses method overrides, if any.
+    pub(crate) fn method_override_preset(&self) -> Option<Preset> {
+        self.presets.iter().copied().find(|p| overrides_method(*p))
+    }
+
     /// The first preset that refuses the request, with the reason.
     pub(crate) fn check(
         &self,
@@ -115,7 +120,14 @@ impl Presets {
 }
 
 fn path_refused(preset: Preset, path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
+    // `;params` are dropped by Tomcat, Jetty and others before routing: `/actuator;x/env`
+    // reaches /actuator/env and `/index.php;x` runs index.php.
+    let lower = path
+        .split('/')
+        .map(|segment| segment.split(';').next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("/")
+        .to_ascii_lowercase();
     let under = |prefix: &str| {
         lower == prefix
             || lower

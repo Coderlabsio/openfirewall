@@ -3,6 +3,7 @@
 //! compiling.
 #![warn(missing_docs)]
 
+mod body_fields;
 mod body_inspector;
 mod client_ip_resolver;
 mod compile;
@@ -24,6 +25,7 @@ mod snapshot;
 mod static_profile;
 mod verdict;
 
+pub use body_fields::FieldScan;
 pub use body_inspector::{BodyInspector, BodyRules};
 pub use client_ip_resolver::ClientIpResolver;
 pub use compile::compile;

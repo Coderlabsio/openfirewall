@@ -5,6 +5,9 @@ use openfirewall_core::Reason;
 use openfirewall_http::MultipartScanner;
 use openfirewall_openapi::{BodyKind, BodyPlan, MediaEntry, MultipartCheck, multipart_reason};
 
+use crate::FieldScan;
+use crate::body_fields::{FormKeys, scan_parts};
+
 /// Most parts in one multipart body.
 const MAX_MULTIPART_PARTS: usize = 100;
 
@@ -25,6 +28,8 @@ pub struct BodyRules<'s> {
     pub buffer_full: bool,
     /// Form and multipart fields refused unless declared (framework presets).
     pub forbidden: &'static [&'static str],
+    /// How to look for `forbidden` fields when no schema check reads the body.
+    pub fields: FieldScan,
 }
 
 impl BodyRules<'_> {
@@ -39,6 +44,7 @@ impl BodyRules<'_> {
             oversize: Oversize::Reject,
             buffer_full: false,
             forbidden: &[],
+            fields: FieldScan::None,
         }
     }
 
@@ -72,14 +78,29 @@ impl BodyRules<'_> {
                         None => State::Failed(Reason::ContentTypeNotAllowed),
                     }
                 }
-                BodyKind::Opaque => State::Count,
+                BodyKind::Opaque => self.field_state(),
             },
-            _ => State::Count,
+            _ => self.field_state(),
         };
         BodyInspector {
             rules: self,
             seen: 0,
             state,
+        }
+    }
+}
+
+impl BodyRules<'_> {
+    /// Scans for forbidden fields, or only counts bytes.
+    fn field_state(&self) -> State<'_> {
+        if self.forbidden.is_empty() {
+            return State::Count;
+        }
+        match &self.fields {
+            FieldScan::None => State::Count,
+            FieldScan::Form => State::FormKeys(FormKeys::default()),
+            FieldScan::Multipart(boundary) => MultipartScanner::new(boundary, MAX_MULTIPART_PARTS)
+                .map_or(State::Count, |scanner| State::Parts(Box::new(scanner))),
         }
     }
 }
@@ -102,6 +123,10 @@ enum State<'r> {
         scanner: Box<MultipartScanner>,
         check: MultipartCheck<'r>,
     },
+    /// Only looking for forbidden form keys.
+    FormKeys(FormKeys),
+    /// Only looking for forbidden multipart field names.
+    Parts(Box<MultipartScanner>),
     Failed(Reason),
 }
 
@@ -126,17 +151,27 @@ impl BodyInspector<'_> {
         match &mut self.state {
             State::Failed(reason) => return Err(*reason),
             State::Count => {}
-            State::Buffer { data, .. } => {
+            State::Buffer { data, form, .. } => {
                 if (data.len() + chunk.len()) as u64 > self.rules.json_max {
                     if self.rules.oversize == Oversize::Reject {
                         return Err(Reason::BodyTooLarge);
                     }
-                    self.state = State::Count;
+                    // Unvalidated from here on, but forbidden form keys are still refused.
+                    let mut keys = FormKeys::default();
+                    if *form && !self.rules.forbidden.is_empty() {
+                        keys.feed(data, self.rules.forbidden)?;
+                        keys.feed(chunk, self.rules.forbidden)?;
+                        self.state = State::FormKeys(keys);
+                    } else {
+                        self.state = State::Count;
+                    }
                 } else {
                     data.extend_from_slice(chunk);
                 }
             }
             State::Multipart { scanner, check } => check.feed(scanner, chunk)?,
+            State::FormKeys(keys) => keys.feed(chunk, self.rules.forbidden)?,
+            State::Parts(scanner) => scan_parts(scanner, chunk, self.rules.forbidden)?,
         }
         Ok(())
     }
@@ -163,6 +198,8 @@ impl BodyInspector<'_> {
                 scanner.finish().map_err(multipart_reason)?;
                 check.finish()
             }
+            State::FormKeys(mut keys) => keys.finish(self.rules.forbidden),
+            State::Parts(scanner) => scanner.finish().map_err(multipart_reason),
         }
     }
 
