@@ -3,14 +3,17 @@ use std::time::Instant;
 
 use http::{HeaderMap, Method, Uri, Version};
 
+use crate::ProxyOrigin;
+
 /// The parts of a request the policy looks at before reading its body.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestHead<'a> {
     /// TCP peer address.
     pub peer: IpAddr,
-    /// The client address a trusted load balancer sent in a PROXY protocol header. It is
-    /// the client: forwarding headers are not read.
-    pub proxied_client: Option<IpAddr>,
+    /// What a trusted load balancer's PROXY protocol header said. On such a connection
+    /// forwarding headers (`X-Forwarded-*`, `CF-Connecting-IP`…) come from the client and
+    /// are neither read nor trusted.
+    pub proxy: ProxyOrigin,
     /// The connection presented a client certificate the listener verified.
     pub client_cert: bool,
     /// Request method.

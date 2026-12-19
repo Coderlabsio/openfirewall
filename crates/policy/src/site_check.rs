@@ -10,7 +10,7 @@ use openfirewall_openapi::{HeadInput, Location, Operation};
 
 use crate::presets::Declared;
 use crate::site_policy::{ApiProfile, limiter_key};
-use crate::{BodyRules, CompiledWebRoute, FieldScan, RateLimiter, RequestHead, Route, SitePolicy};
+use crate::{BodyRules, CompiledWebRoute, FieldScan, RateLimiter, RequestHead, Route, SitePolicy, wordpress};
 
 /// What a site decided about a request head.
 #[derive(Debug, Clone)]
@@ -108,16 +108,12 @@ impl SitePolicy {
             out.route = Some(Route::Preset(preset));
             return out.refuse(reason);
         }
-        out.body.forbidden = self.presets.forbidden_fields();
-        if self.wordpress().is_some() {
-            out.body.forbidden = if out.body.forbidden.is_empty() {
-                &crate::wordpress::FORBIDDEN_FIELDS
-            } else {
-                &crate::wordpress::FORBIDDEN_FIELDS_WITH_OVERRIDE
-            };
-        }
+        out.body.forbidden = self.forbidden_fields(route, path);
         if !out.body.forbidden.is_empty() && head.body.present() {
-            out.body.fields = field_scan(head.headers);
+            match FieldScan::from_headers(head.headers) {
+                Ok(fields) => out.body.fields = fields,
+                Err(reason) => return out.refuse(reason),
+            }
         }
         if let (Some(operation), Some(api)) = (operation, self.api())
             && let Err(reason) = check_operation(head, path, operation, api, &mut out)
@@ -144,6 +140,20 @@ impl SitePolicy {
             return out.refuse(Reason::RateLimited);
         }
         out
+    }
+
+    /// Body fields refused unless declared: the presets', and WordPress's own.
+    fn forbidden_fields(&self, route: Route<'_>, path: &NormalizedPath<'_>) -> &'static [&'static str] {
+        let presets = self.presets.forbidden_fields();
+        match (route, self.wordpress()) {
+            (Route::Cms(area), Some(_)) => {
+                let lower = wordpress::wordpress_path(path);
+                let author = wordpress::author_refused(area, wordpress::script_path(&lower));
+                wordpress::forbidden_fields(!presets.is_empty(), author)
+            }
+            (_, Some(_)) => wordpress::forbidden_fields(!presets.is_empty(), true),
+            (_, None) => presets,
+        }
     }
 
     fn check_presets(
@@ -216,23 +226,6 @@ fn first_wait<'a>(
     limiters
         .filter_map(|limiter| limiter.check(client, head.headers, head.now).err())
         .max()
-}
-
-/// How to scan a body for forbidden form fields, from its `Content-Type`.
-fn field_scan(headers: &http::HeaderMap) -> FieldScan {
-    let media = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(MediaType::parse);
-    match media {
-        Some(media) if media.is_form() => FieldScan::Form,
-        Some(media) if media.is_multipart_form() => {
-            media.param("boundary").map_or(FieldScan::None, |boundary| {
-                FieldScan::Multipart(boundary.to_owned())
-            })
-        }
-        _ => FieldScan::None,
-    }
 }
 
 /// A `web` route accepts a body only of a declared media type.

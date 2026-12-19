@@ -25,12 +25,16 @@ pub(crate) enum ResponseBodyError {
     Idle,
 }
 
-/// A response body that fails when no frame arrives for `idle`. The timer restarts with
-/// every frame, so a long stream (SSE) lives as long as it keeps sending.
+/// A response body that fails when the upstream sends no frame for `idle` while the
+/// client is waiting for one. The timer starts at the first poll and again at the first
+/// poll after each frame, so neither time before the response is sent nor a slow client
+/// counts against the upstream; a long stream (SSE) lives as long as it keeps sending.
 pub(crate) struct IdleBody<B> {
     inner: B,
     idle: Duration,
     timer: Pin<Box<Sleep>>,
+    /// The timer runs from the current wait for a frame.
+    armed: bool,
 }
 
 impl<B> IdleBody<B> {
@@ -39,6 +43,7 @@ impl<B> IdleBody<B> {
             inner,
             idle,
             timer: Box::pin(tokio::time::sleep(idle)),
+            armed: false,
         }
     }
 }
@@ -55,10 +60,14 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, ResponseBodyError>>> {
         let this = self.get_mut();
+        if !this.armed {
+            let deadline = tokio::time::Instant::now() + this.idle;
+            this.timer.as_mut().reset(deadline);
+            this.armed = true;
+        }
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(frame) => {
-                let deadline = tokio::time::Instant::now() + this.idle;
-                this.timer.as_mut().reset(deadline);
+                this.armed = false;
                 Poll::Ready(frame.map(|f| f.map_err(ResponseBodyError::from)))
             }
             Poll::Pending => match this.timer.as_mut().poll(cx) {
@@ -125,5 +134,74 @@ impl Body for ChannelBody {
 
     fn size_hint(&self) -> SizeHint {
         self.hint
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Waker;
+
+    use super::*;
+
+    /// An upstream body that has a frame only when told to.
+    struct Upstream(Arc<AtomicBool>);
+
+    impl Body for Upstream {
+        type Data = Bytes;
+        type Error = hyper::Error;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+            if self.0.swap(false, Ordering::SeqCst) {
+                Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"x")))))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    const IDLE: Duration = Duration::from_secs(10);
+
+    fn body() -> (IdleBody<Upstream>, Arc<AtomicBool>) {
+        let ready = Arc::new(AtomicBool::new(false));
+        (IdleBody::new(Upstream(ready.clone()), IDLE), ready)
+    }
+
+    fn poll(body: &mut IdleBody<Upstream>) -> Poll<Option<Result<Frame<Bytes>, ResponseBodyError>>> {
+        Pin::new(body).poll_frame(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn is_idle(poll: &Poll<Option<Result<Frame<Bytes>, ResponseBodyError>>>) -> bool {
+        matches!(poll, Poll::Ready(Some(Err(ResponseBodyError::Idle))))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_before_the_first_poll_does_not_count() {
+        let (mut body, _ready) = body();
+        tokio::time::advance(IDLE * 2).await;
+        assert!(poll(&mut body).is_pending());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn time_the_client_takes_between_frames_does_not_count() {
+        let (mut body, ready) = body();
+        ready.store(true, Ordering::SeqCst);
+        assert!(matches!(poll(&mut body), Poll::Ready(Some(Ok(_)))));
+        tokio::time::advance(IDLE * 2).await;
+        assert!(poll(&mut body).is_pending());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_upstream_times_out() {
+        let (mut body, _ready) = body();
+        assert!(poll(&mut body).is_pending());
+        tokio::time::advance(IDLE / 2).await;
+        assert!(poll(&mut body).is_pending());
+        tokio::time::advance(IDLE / 2 + Duration::from_millis(1)).await;
+        assert!(is_idle(&poll(&mut body)));
     }
 }

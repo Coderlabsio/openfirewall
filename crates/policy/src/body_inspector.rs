@@ -99,8 +99,12 @@ impl BodyRules<'_> {
         match &self.fields {
             FieldScan::None => State::Count,
             FieldScan::Form => State::FormKeys(FormKeys::default()),
+            // A boundary the scanner cannot follow (too long, odd characters) is refused:
+            // PHP may still parse the body, so letting it through unread would fail open.
             FieldScan::Multipart(boundary) => MultipartScanner::new(boundary, MAX_MULTIPART_PARTS)
-                .map_or(State::Count, |scanner| State::Parts(Box::new(scanner))),
+                .map_or(State::Failed(Reason::ContentTypeNotAllowed), |scanner| {
+                    State::Parts(Box::new(scanner))
+                }),
         }
     }
 }

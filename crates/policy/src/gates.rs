@@ -3,6 +3,9 @@ use std::net::IpAddr;
 use http::{HeaderMap, HeaderName, Method};
 use ipnet::IpNet;
 use openfirewall_config::model::PreRule;
+use subtle::ConstantTimeEq;
+
+use crate::wordpress::script_path;
 
 /// A site's `pre_rules`, compiled. Checked before anything else, in every mode.
 #[derive(Debug, Default)]
@@ -51,8 +54,11 @@ impl Gates {
                 let matcher = &rule.matcher;
                 Some(Gate {
                     name: rule.name.clone(),
-                    exact: matcher.path.as_ref().map(|p| p.as_str().to_owned()),
-                    prefix: matcher.path_prefix.as_ref().map(|p| p.as_str().to_owned()),
+                    exact: matcher.path.as_ref().map(|p| p.as_str().to_ascii_lowercase()),
+                    prefix: matcher
+                        .path_prefix
+                        .as_ref()
+                        .map(|p| p.as_str().to_ascii_lowercase()),
                     methods: matcher
                         .methods
                         .iter()
@@ -70,6 +76,11 @@ impl Gates {
     /// The first gate that refuses the request, by name. `path` is the decoded path, or
     /// `None` when it does not normalize: path conditions then count as met, so a gate
     /// never fails open on a path the site would refuse anyway.
+    ///
+    /// Paths compare as the backend may route them: without `;params` (Tomcat, Jetty),
+    /// in lowercase (case-insensitive file systems), and both as they are and up to the
+    /// PHP script they run (`/wp-login.php/x` runs `/wp-login.php`): a gate applies if
+    /// either form matches.
     pub(crate) fn check(
         &self,
         method: &Method,
@@ -78,8 +89,15 @@ impl Gates {
         headers: &HeaderMap,
         client_cert: bool,
     ) -> Result<(), &str> {
+        let routed = path.map(gate_path);
+        let routed = routed.as_deref();
+        let script = routed.map(script_path);
         for gate in &self.gates {
-            if gate.applies(method, path, client) && !gate.passes(headers, client_cert) {
+            // Either form may be what the backend routes on (`/index.php/admin/x` is both
+            // a path under `/index.php/admin` and a run of `/index.php`).
+            let applies = gate.applies(method, routed, client)
+                || (script != routed && gate.applies(method, script, client));
+            if applies && !gate.passes(headers, client_cert) {
                 return Err(&gate.name);
             }
         }
@@ -159,7 +177,9 @@ impl Gate {
             Check::Header(name, expected) => {
                 let mut values = headers.get_all(name).iter();
                 match (values.next(), values.next()) {
-                    (Some(value), None) => constant_time_eq(value.as_bytes(), expected),
+                    // Constant time, so timing does not reveal how much of the secret was
+                    // guessed (`subtle` still shows the length).
+                    (Some(value), None) => value.as_bytes().ct_eq(expected).into(),
                     _ => false,
                 }
             }
@@ -167,10 +187,13 @@ impl Gate {
     }
 }
 
-/// Compares without stopping at the first difference, so timing does not reveal how much
-/// of a secret was guessed (the length still shows).
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+/// The decoded path without `;params` in its segments, lowercase.
+fn gate_path(path: &str) -> String {
+    path.split('/')
+        .map(|segment| segment.split(';').next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("/")
+        .to_ascii_lowercase()
 }
 
 fn join(nets: &[IpNet]) -> String {

@@ -3,7 +3,7 @@ use openfirewall_core::{Decision, HostName, Mode, Reason};
 use openfirewall_http::{NormalizedPath, check_framing, is_upgrade_request, request_authority};
 
 use crate::site_check::SiteOutcome;
-use crate::{BodyRules, ClientOrigin, RequestHead, Snapshot, Verdict};
+use crate::{BodyRules, ClientOrigin, ProxyOrigin, RequestHead, Snapshot, Verdict};
 
 impl Snapshot {
     /// Runs a request head through the pipeline (PLAN §9) and returns the first refusal,
@@ -16,12 +16,18 @@ impl Snapshot {
     /// refusals become `would_deny` and the request is forwarded.
     #[must_use]
     pub fn evaluate(&self, head: &RequestHead<'_>) -> Verdict<'_> {
-        let resolved = match head.proxied_client {
-            Some(ip) => Ok(ClientOrigin {
+        // Behind a PROXY protocol balancer (layer 4), the client's own headers reach us
+        // as sent: `via_trusted_proxy` stays false so none of them is believed.
+        let resolved = match head.proxy {
+            ProxyOrigin::Client(ip) => Ok(ClientOrigin {
                 ip: ip.to_canonical(),
-                via_trusted_proxy: true,
+                via_trusted_proxy: false,
             }),
-            None => self.client_ip.resolve(head.peer, head.headers),
+            ProxyOrigin::Balancer => Ok(ClientOrigin {
+                ip: head.peer.to_canonical(),
+                via_trusted_proxy: false,
+            }),
+            ProxyOrigin::None => self.client_ip.resolve(head.peer, head.headers),
         };
         let (client, ip_denied) = match resolved {
             Ok(client) => (client, None),

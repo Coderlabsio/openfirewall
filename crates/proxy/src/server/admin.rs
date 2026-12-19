@@ -11,6 +11,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use super::listener::ACCEPT_ERROR_BACKOFF;
 use crate::metrics::render;
 use crate::runtime::SharedRuntime;
 
@@ -33,7 +34,15 @@ pub(crate) async fn serve_admin(
             () = shutdown.cancelled() => return,
             accepted = listener.accept() => accepted,
         };
-        let Ok((stream, _)) = accepted else { continue };
+        let stream = match accepted {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                // Without a pause, a persistent error (out of file descriptors) spins.
+                tracing::warn!(error = %error, "admin accept failed");
+                tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                continue;
+            }
+        };
         let Ok(permit) = permits.clone().try_acquire_owned() else {
             continue;
         };

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use http::{HeaderMap, Method, StatusCode, Uri, Version};
 use openfirewall_core::{Decision, Mode, Reason};
-use openfirewall_policy::{BodyHint, RequestHead, Snapshot, Verdict, compile};
+use openfirewall_policy::{BodyHint, ProxyOrigin, RequestHead, Snapshot, Verdict, compile};
 use openfirewall_responses::RenderContext;
 
 const MAIN: &str = r#"
@@ -128,7 +128,7 @@ fn eval<'s>(snapshot: &'s Snapshot, req: &Req) -> Verdict<'s> {
     // The verdict borrows only the snapshot; leak the per-call request parts.
     let head = RequestHead {
         peer: req.peer.parse().unwrap(),
-        proxied_client: None,
+        proxy: ProxyOrigin::None,
         client_cert: false,
         method: Box::leak(Box::new(method)),
         uri: Box::leak(Box::new(uri)),
@@ -335,4 +335,39 @@ fn bad_spec_fails_compile() {
     let config = openfirewall_config::load(&dir.path().join("openfirewall.yml")).unwrap();
     let error = compile(&config).unwrap_err();
     assert!(error.to_string().contains("site \"api\""), "{error}");
+}
+
+#[test]
+fn a_proxy_protocol_connection_ignores_forwarding_headers() {
+    let (_dir, snapshot) = snapshot();
+    let mut headers = HeaderMap::new();
+    headers.insert("host", "www.test".parse().unwrap());
+    headers.insert("x-forwarded-for", "1.2.3.4".parse().unwrap());
+    let uri: Uri = "/".parse().unwrap();
+    let client = |proxy| {
+        let head = RequestHead {
+            peer: "10.0.0.1".parse().unwrap(),
+            proxy,
+            client_cert: false,
+            method: &Method::GET,
+            uri: &uri,
+            version: Version::HTTP_11,
+            headers: &headers,
+            sni: None,
+            body: BodyHint::default(),
+            now: std::time::Instant::now(),
+        };
+        snapshot.evaluate(&head).client
+    };
+    let balancer = client(ProxyOrigin::Balancer);
+    assert_eq!(balancer.ip, "10.0.0.1".parse::<std::net::IpAddr>().unwrap());
+    assert!(!balancer.via_trusted_proxy);
+    let proxied = client(ProxyOrigin::Client("::ffff:198.51.100.7".parse().unwrap()));
+    assert_eq!(proxied.ip, "198.51.100.7".parse::<std::net::IpAddr>().unwrap());
+    assert!(!proxied.via_trusted_proxy);
+    // Without PROXY protocol, the trusted peer's header names the client.
+    assert_eq!(
+        client(ProxyOrigin::None).ip,
+        "1.2.3.4".parse::<std::net::IpAddr>().unwrap()
+    );
 }

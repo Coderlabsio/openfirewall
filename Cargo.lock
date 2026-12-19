@@ -1169,6 +1169,7 @@ dependencies = [
  "openfirewall-openapi",
  "openfirewall-responses",
  "regex",
+ "subtle",
  "tempfile",
  "thiserror",
 ]

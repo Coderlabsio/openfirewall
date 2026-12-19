@@ -1,6 +1,7 @@
 use http::HeaderMap;
 use openfirewall_config::model::Preset;
 use openfirewall_core::Reason;
+use openfirewall_http::php_var_name;
 
 /// Headers that let a client change the method a framework sees.
 const METHOD_OVERRIDE_HEADERS: [&str; 3] = ["x-http-method-override", "x-http-method", "x-method-override"];
@@ -86,8 +87,11 @@ impl Presets {
                 let header = METHOD_OVERRIDE_HEADERS
                     .iter()
                     .any(|name| headers.contains_key(*name) && !declared.headers.contains(name));
+                // As PHP registers the key: `.method` and `_method[]` are `_method`. A key
+                // declared exactly as sent stays allowed.
                 let param = query_keys.iter().any(|key| {
-                    METHOD_OVERRIDE_PARAMS.contains(&key.as_str()) && !declared.query.contains(&key.as_str())
+                    php_var_name(key.as_bytes()).is_some_and(|var| var.is_one_of(&METHOD_OVERRIDE_PARAMS))
+                        && !declared.query.contains(&key.as_str())
                 });
                 if header || param {
                     return Err((Reason::ParamUnknown, preset));
@@ -178,13 +182,17 @@ mod tests {
             presets.check("/a", &headers, &[], &none).map_err(|e| e.0),
             Err(Reason::ParamUnknown)
         );
+        for key in ["_method", ".method", "_method[]", " _method"] {
+            let keys = vec![key.to_owned()];
+            assert_eq!(
+                presets
+                    .check("/a", &HeaderMap::new(), &keys, &none)
+                    .map_err(|e| e.0),
+                Err(Reason::ParamUnknown),
+                "{key}"
+            );
+        }
         let keys = vec!["_method".to_owned()];
-        assert_eq!(
-            presets
-                .check("/a", &HeaderMap::new(), &keys, &none)
-                .map_err(|e| e.0),
-            Err(Reason::ParamUnknown)
-        );
         let declared = Declared {
             query: &["_method"],
             ..Declared::default()

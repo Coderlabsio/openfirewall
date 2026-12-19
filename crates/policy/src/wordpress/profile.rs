@@ -7,6 +7,8 @@ use openfirewall_config::model::{CmsAdmin, CmsRestApi};
 use openfirewall_core::Reason;
 use openfirewall_http::{NormalizedPath, cookie_pairs, parse_query};
 
+use super::query_vars::{Spelling, has_var, single_var};
+use super::{CmsArea, author_refused, script_path, wordpress_path};
 use crate::{RateLimiter, RequestHead};
 
 /// Files WordPress ships that a visitor never needs (lowercase).
@@ -20,43 +22,11 @@ const DENIED_FILES: [&str; 7] = [
     "/license.txt",
 ];
 
-/// Body fields refused in forms: WordPress reads `rest_route` from `$_POST` too, which
-/// would route a form post to the REST API past the namespace check.
-pub(crate) const FORBIDDEN_FIELDS: [&str; 1] = ["rest_route"];
-/// The same, for a site whose presets also refuse `_method`.
-pub(crate) const FORBIDDEN_FIELDS_WITH_OVERRIDE: [&str; 2] = ["rest_route", "_method"];
-
 /// Admin endpoints the public site itself calls.
 const PUBLIC_ADMIN: [&str; 2] = ["/wp-admin/admin-ajax.php", "/wp-admin/admin-post.php"];
 
 /// The one PHP file under wp-includes the editor loads directly.
 const INCLUDES_PHP_ALLOWED: &str = "/wp-includes/js/tinymce/wp-tinymce.php";
-
-/// Which part of WordPress a request reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CmsArea {
-    /// A page, post, asset or public endpoint.
-    Page,
-    /// `/wp-admin/` or `/wp-login.php`.
-    Admin,
-    /// The REST API. `users`: the user list, which always needs credentials.
-    Rest {
-        /// The route is under `wp/v2/users`.
-        users: bool,
-    },
-}
-
-impl CmsArea {
-    /// A short name for logs.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Page => "page",
-            Self::Admin => "admin",
-            Self::Rest { .. } => "rest",
-        }
-    }
-}
 
 /// The `cms: wordpress` checks.
 #[derive(Debug)]
@@ -82,30 +52,30 @@ impl WordpressProfile {
     }
 
     /// Sorts a request into an area, or refuses what no visitor needs. Paths compare in
-    /// lowercase: WordPress often runs where file names and REST routes ignore case.
+    /// lowercase, and by the PHP script they run (`/xmlrpc.php/x` is `/xmlrpc.php`);
+    /// parameters by the name PHP registers (`rest.route` is `rest_route`).
     pub(crate) fn classify(&self, path: &NormalizedPath<'_>, query: Option<&str>) -> Result<CmsArea, Reason> {
-        let lower = path.decoded().to_ascii_lowercase();
-        // PATH_INFO permalinks: `/index.php/wp-json/…` is `/wp-json/…` to WordPress.
-        let lower = match lower.strip_prefix("/index.php/") {
-            Some(rest) => format!("/{rest}"),
-            None => lower,
-        };
-        let pairs = match query {
-            Some(query) => parse_query(query).map_err(|_| Reason::ParamUnknown)?,
-            None => Vec::new(),
-        };
-        if pairs.iter().any(|pair| pair.key == "author") {
+        let lower = wordpress_path(path);
+        if let Some(query) = query {
+            parse_query(query).map_err(|_| Reason::ParamUnknown)?;
+        }
+        let area = self.area(&lower, query)?;
+        if author_refused(area, script_path(&lower)) && has_var(query, "author") {
             return Err(Reason::ParamUnknown);
         }
-        let rest_route = rest_route(&lower, &pairs)?;
-        if let Some(route) = rest_route {
+        Ok(area)
+    }
+
+    fn area(&self, lower: &str, query: Option<&str>) -> Result<CmsArea, Reason> {
+        if let Some(route) = rest_route(lower, query)? {
             return self.rest_area(&route);
         }
-        if DENIED_FILES.contains(&lower.as_str()) || refused_file(&lower) {
+        let script = script_path(lower);
+        if DENIED_FILES.contains(&script) || refused_file(lower) {
             return Err(Reason::PathNotDeclared);
         }
-        let admin = lower == "/wp-login.php" || lower == "/wp-admin" || lower.starts_with("/wp-admin/");
-        if admin && !PUBLIC_ADMIN.contains(&lower.as_str()) {
+        let admin = script == "/wp-login.php" || lower == "/wp-admin" || lower.starts_with("/wp-admin/");
+        if admin && !PUBLIC_ADMIN.contains(&script) {
             return Ok(CmsArea::Admin);
         }
         Ok(CmsArea::Page)
@@ -149,7 +119,7 @@ impl WordpressProfile {
                 }
             }
             CmsArea::Rest { users } => {
-                let method = effective_method(head);
+                let method = effective_method(head).map_err(|reason| (reason, None))?;
                 let anonymous_ok = !users && method.as_ref().is_some_and(|m| self.anonymous.contains(m));
                 if anonymous_ok || has_credentials(head.headers) {
                     Ok(())
@@ -171,9 +141,12 @@ impl WordpressProfile {
                 .join(" ")
         };
         vec![
-            "deny  *            /xmlrpc.php, wp-config, readme, PHP in uploads/wp-includes, ?author=  (cms wordpress)".to_owned(),
+            "deny  *            /xmlrpc.php, wp-config, readme, PHP in uploads/wp-includes, author= outside admin/REST/comments  (cms wordpress)".to_owned(),
             format!("allow *            /wp-admin/**, /wp-login.php  from {admin}  (cms wordpress)"),
-            format!("allow *            /wp-json/{{{}}}/**  (cms wordpress)", self.namespaces.join(",")),
+            format!(
+                "allow *            /wp-json/{{{}}}/**, writes with an Authorization header or a wordpress_logged_in_* cookie (presence only; WordPress verifies them)  (cms wordpress)",
+                self.namespaces.join(",")
+            ),
             "allow *            everything else  (cms wordpress)".to_owned(),
         ]
     }
@@ -182,15 +155,11 @@ impl WordpressProfile {
 /// The REST route of a request: `/wp-json/<route>` or `?rest_route=<route>`, lowercase.
 /// Both at once, or `rest_route` twice, is refused: which one WordPress reads depends on
 /// the web server's rewrite rules.
-fn rest_route(
-    lower_path: &str,
-    pairs: &[openfirewall_http::QueryPair<'_>],
-) -> Result<Option<String>, Reason> {
-    let mut from_query = pairs.iter().filter(|pair| pair.key == "rest_route");
-    let query_route = from_query.next().map(|pair| pair.value.to_ascii_lowercase());
-    if from_query.next().is_some() {
-        return Err(Reason::ParamUnknown);
-    }
+fn rest_route(lower_path: &str, query: Option<&str>) -> Result<Option<String>, Reason> {
+    let query_route = match single_var(query, "rest_route", Spelling::Exact)? {
+        Some(route) => Some(String::from_utf8(route).map_err(|_| Reason::ParamUnknown)?),
+        None => None,
+    };
     let path_route = if lower_path == "/wp-json" {
         Some(String::new())
     } else {
@@ -198,7 +167,7 @@ fn rest_route(
     };
     match (path_route, query_route) {
         (Some(_), Some(_)) => Err(Reason::ParamUnknown),
-        (path, query) => Ok(path.or(query)),
+        (path, query) => Ok(path.or(query.map(|route| route.to_ascii_lowercase()))),
     }
 }
 
@@ -213,27 +182,24 @@ fn refused_file(lower: &str) -> bool {
         || (php && lower.starts_with("/wp-includes/") && lower != INCLUDES_PHP_ALLOWED)
 }
 
-/// The method WordPress will act on: `?_method=` or `X-HTTP-Method-Override` win.
-fn effective_method(head: &RequestHead<'_>) -> Option<Method> {
-    let from_query = head.uri.query().and_then(|query| {
-        parse_query(query)
-            .ok()?
-            .into_iter()
-            .find(|pair| pair.key == "_method")
-            .map(|pair| pair.value)
-    });
+/// The method WordPress will act on: `?_method=` (as PHP registers it, so `.method` too),
+/// then `X-HTTP-Method-Override`, then the request's own. `_method` twice or as an array
+/// is refused (php-src keeps the last copy, other readers the first).
+fn effective_method(head: &RequestHead<'_>) -> Result<Option<Method>, Reason> {
+    let from_query = single_var(head.uri.query(), "_method", Spelling::Php)?;
     let from_header = head
         .headers
         .get("x-http-method-override")
-        .and_then(|value| value.to_str().ok())
-        .map(ToOwned::to_owned);
-    match from_query.or(from_header) {
-        Some(name) => Method::from_bytes(name.to_ascii_uppercase().as_bytes()).ok(),
+        .map(|value| value.as_bytes().to_vec());
+    Ok(match from_query.or(from_header) {
+        Some(name) => Method::from_bytes(&name.to_ascii_uppercase()).ok(),
         None => Some(head.method.clone()),
-    }
+    })
 }
 
 /// An `Authorization` header (application passwords, JWT plugins) or a logged-in cookie.
+/// Only their presence is checked: WordPress itself verifies them, so a forged one gets
+/// past the firewall but not past WordPress.
 fn has_credentials(headers: &HeaderMap) -> bool {
     headers.contains_key(http::header::AUTHORIZATION)
         || cookie_pairs(headers).is_some_and(|pairs| {

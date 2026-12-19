@@ -43,7 +43,7 @@ fn decide(
     let uri: Uri = target.parse().unwrap();
     let head = RequestHead {
         peer: "127.0.0.1".parse().unwrap(),
-        proxied_client: None,
+        proxy: openfirewall_policy::ProxyOrigin::None,
         client_cert: false,
         method: &method,
         uri: &uri,
@@ -110,4 +110,27 @@ fn method_override_fields_are_refused_in_bodies() {
         post(multipart, part("_method").as_bytes()),
         Err(Reason::ParamUnknown)
     );
+}
+
+#[test]
+fn method_overrides_are_read_as_php_registers_them() {
+    let (_dir, snapshot) = snapshot();
+    for target in [
+        "/posts/1?.method=DELETE",
+        "/posts/1?_method[]=DELETE",
+        "/posts/1?+_method=DELETE",
+    ] {
+        assert_eq!(
+            decide(&snapshot, "POST", target, None),
+            Err(Reason::ParamUnknown),
+            "{target}"
+        );
+    }
+    let form = "application/x-www-form-urlencoded";
+    let post = |content_type, body: &[u8]| decide(&snapshot, "POST", "/posts/1", Some((content_type, body)));
+    assert_eq!(post(form, b"title=a&.method=PUT"), Err(Reason::ParamUnknown));
+    assert_eq!(post(form, b"_method[]=PUT"), Err(Reason::ParamUnknown));
+    let multipart = "multipart/form-data; boundary=b";
+    let quoted = b"--b\r\ncontent-disposition: form-data; name='_method'\r\n\r\nPUT\r\n--b--\r\n";
+    assert_eq!(post(multipart, quoted), Err(Reason::ParamUnknown));
 }

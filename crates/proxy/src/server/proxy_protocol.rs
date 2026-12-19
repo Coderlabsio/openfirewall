@@ -1,16 +1,15 @@
 use std::io;
-use std::net::SocketAddr;
 
 use openfirewall_http::{
-    PROXY_V1_MAX, PROXY_V2_SIGNATURE, ProxyHeaderError, parse_proxy_v1, parse_proxy_v2, proxy_v2_body_len,
+    PROXY_V1_MAX, PROXY_V2_SIGNATURE, ProxyAddress, ProxyHeaderError, parse_proxy_v1, parse_proxy_v2,
+    proxy_v2_body_len,
 };
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
 /// Reads a PROXY protocol header, and nothing past it: the rest of the stream is the
-/// client's (TLS or HTTP). `Ok(None)` when the header carries no address (`UNKNOWN`,
-/// `LOCAL`); the caller bounds the time spent.
-pub(crate) async fn read_proxy_header(stream: &mut TcpStream) -> io::Result<Option<SocketAddr>> {
+/// client's (TLS or HTTP). The caller bounds the time spent.
+pub(crate) async fn read_proxy_header(stream: &mut TcpStream) -> io::Result<ProxyAddress> {
     let mut start = [0u8; 5];
     stream.read_exact(&mut start).await?;
     let parsed = if &start == b"PROXY" {

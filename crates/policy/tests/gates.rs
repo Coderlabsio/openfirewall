@@ -29,6 +29,16 @@ sites:
           require_header: { name: X-Env-Access, equals: s3cret }
           strip_after_check: true
         - { name: no-office, match: { path_prefix: /ops/, client_ip_in: [192.0.2.0/24] }, action: deny }
+  - name: shop
+    hosts: [shop.test]
+    upstream: http://shop
+    policy:
+      type: spa
+      pre_rules:
+        - { name: login, match: { path: /wp-login.php }, action: deny }
+        - { name: admin, match: { path_prefix: /Admin }, action: deny }
+        - { name: php-admin, match: { path_prefix: /index.php/admin }, action: deny }
+        - { name: internal, match: { path: /api.php/internal }, action: deny }
 "#;
 
 fn snapshot() -> (tempfile::TempDir, Snapshot) {
@@ -55,7 +65,7 @@ fn eval<'s>(
     }
     let head = RequestHead {
         peer: peer.parse().unwrap(),
-        proxied_client: None,
+        proxy: openfirewall_policy::ProxyOrigin::None,
         client_cert: false,
         method: Box::leak(Box::new(Method::GET)),
         uri: Box::leak(Box::new(target.parse::<Uri>().unwrap())),
@@ -133,4 +143,29 @@ fn passthrough_needs_a_gate() {
         error.to_string().contains("passthrough site needs a pre_rule"),
         "{error}"
     );
+}
+
+#[test]
+fn gate_paths_match_as_the_backend_routes_them() {
+    let (_dir, snapshot) = snapshot();
+    let gate = |target| eval(&snapshot, "127.0.0.1", "shop.test", target, &[]);
+    for (target, name) in [
+        ("/wp-login.php", "login"),
+        ("/WP-LOGIN.PHP", "login"),
+        ("/wp-login.php/x", "login"),
+        ("/wp-login.php;x", "login"),
+        ("/admin/x", "admin"),
+        ("/Admin;a/x", "admin"),
+        ("/index.php/admin/dashboard", "php-admin"),
+        ("/INDEX.PHP;x/Admin/dashboard", "php-admin"),
+        ("/api.php/internal", "internal"),
+        ("/api.php/Internal;x", "internal"),
+    ] {
+        let verdict = gate(target);
+        assert_eq!(verdict.decision, Decision::Deny(Reason::GateDenied), "{target}");
+        assert_eq!(verdict.route.unwrap().rule(), Some(name), "{target}");
+    }
+    assert_eq!(gate("/shop").decision, Decision::Allow);
+    assert_eq!(gate("/index.php/shop").decision, Decision::Allow);
+    assert_eq!(gate("/api.php/public").decision, Decision::Allow);
 }

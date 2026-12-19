@@ -1,42 +1,38 @@
 use openfirewall_core::Reason;
-use openfirewall_http::{MultipartError, MultipartEvent, MultipartScanner, form_decode};
+use openfirewall_http::{
+    MultipartError, MultipartEvent, MultipartScanner, PartHeaders, PhpNameScanner, php_var_name,
+};
 
-/// Longest raw form key looked at: `_method` percent-encoded is 21 bytes.
-const MAX_KEY_BYTES: usize = 64;
-
-/// Which form fields a body is scanned for, when no schema check reads it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum FieldScan {
-    /// Nothing to scan.
-    #[default]
-    None,
-    /// `application/x-www-form-urlencoded`.
-    Form,
-    /// `multipart/form-data` with this boundary.
-    Multipart(String),
-}
-
-/// Finds forbidden keys in an urlencoded body as it streams, without buffering it.
+/// Finds forbidden keys in an urlencoded body as it streams, without buffering it. Keys
+/// are compared as PHP registers them (`rest.route` is `rest_route`).
 #[derive(Debug, Default)]
 pub(crate) struct FormKeys {
-    key: Vec<u8>,
+    key: PhpNameScanner,
     in_value: bool,
-    overflow: bool,
 }
 
 impl FormKeys {
     pub(crate) fn feed(&mut self, chunk: &[u8], forbidden: &[&str]) -> Result<(), Reason> {
-        for &byte in chunk {
+        let mut start = 0;
+        for (index, &byte) in chunk.iter().enumerate() {
             match (byte, self.in_value) {
-                (b'&', _) => self.end_key(forbidden)?,
+                (b'&', _) => {
+                    if !self.in_value {
+                        self.key.feed(&chunk[start..index]);
+                    }
+                    self.end_key(forbidden)?;
+                    start = index + 1;
+                }
                 (b'=', false) => {
+                    self.key.feed(&chunk[start..index]);
                     self.check_key(forbidden)?;
                     self.in_value = true;
                 }
-                (_, false) if self.key.len() < MAX_KEY_BYTES => self.key.push(byte),
-                (_, false) => self.overflow = true,
-                (_, true) => {}
+                _ => {}
             }
+        }
+        if !self.in_value {
+            self.key.feed(&chunk[start..]);
         }
         Ok(())
     }
@@ -47,27 +43,29 @@ impl FormKeys {
 
     /// At `&` or the end: a key without `=` still counts (`_method` alone).
     fn end_key(&mut self, forbidden: &[&str]) -> Result<(), Reason> {
-        if !self.in_value {
-            self.check_key(forbidden)?;
-        }
-        self.key.clear();
+        let result = if self.in_value {
+            Ok(())
+        } else {
+            self.check_key(forbidden)
+        };
         self.in_value = false;
-        self.overflow = false;
-        Ok(())
+        result
     }
 
-    fn check_key(&self, forbidden: &[&str]) -> Result<(), Reason> {
-        if self.overflow {
-            return Ok(());
-        }
-        let decoded = std::str::from_utf8(&self.key)
-            .ok()
-            .and_then(|key| form_decode(key).ok());
-        match decoded {
-            Some(key) if forbidden.contains(&key.as_str()) => Err(Reason::ParamUnknown),
+    /// A name longer than the scanner keeps is longer than any forbidden name.
+    fn check_key(&mut self, forbidden: &[&str]) -> Result<(), Reason> {
+        match self.key.finish() {
+            Ok(Some(var)) if var.is_one_of(forbidden) => Err(Reason::ParamUnknown),
             _ => Ok(()),
         }
     }
+}
+
+/// Whether a part must be refused on a site with forbidden fields: PHP reads another name
+/// than the strict parser did, or the name PHP registers is forbidden.
+pub(crate) fn part_refused(headers: &PartHeaders, forbidden: &[&str]) -> bool {
+    headers.php_name.as_deref() != Some(headers.name.as_bytes())
+        || php_var_name(headers.name.as_bytes()).is_some_and(|var| var.is_one_of(forbidden))
 }
 
 /// Feeds a multipart body, refusing parts named after a forbidden field.
@@ -77,7 +75,7 @@ pub(crate) fn scan_parts(
     forbidden: &[&str],
 ) -> Result<(), Reason> {
     let mut on_event = |event: MultipartEvent<'_>| match event {
-        MultipartEvent::PartStart(headers) if forbidden.contains(&headers.name.as_str()) => {
+        MultipartEvent::PartStart(headers) if part_refused(&headers, forbidden) => {
             Err(Stop::Refused(Reason::ParamUnknown))
         }
         _ => Ok(()),
@@ -102,5 +100,49 @@ impl Stop {
             Self::Refused(reason) => reason,
             Self::Multipart(error) => openfirewall_openapi::multipart_reason(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(chunks: &[&[u8]]) -> Result<(), Reason> {
+        let mut keys = FormKeys::default();
+        for chunk in chunks {
+            keys.feed(chunk, &["rest_route"])?;
+        }
+        keys.finish(&["rest_route"])
+    }
+
+    #[test]
+    fn form_keys_table() {
+        let spaces = format!("{}rest_route=/x", "+".repeat(100));
+        let nul = format!("rest_route%00{}=/x", "x".repeat(1000));
+        let index = format!("rest_route[{}]=/x", "x".repeat(1000));
+        for body in [
+            &b"a=1&rest.route=/x"[..],
+            spaces.as_bytes(),
+            nul.as_bytes(),
+            index.as_bytes(),
+            b"rest_route[%ff]=1",
+            b"rest_route",
+            b"a=b=c&rest_route",
+        ] {
+            assert_eq!(
+                form(&[body]),
+                Err(Reason::ParamUnknown),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+            let bytes: Vec<&[u8]> = body.chunks(1).collect();
+            assert_eq!(
+                form(&bytes),
+                Err(Reason::ParamUnknown),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        assert_eq!(form(&[b"title=rest_route&rest_routes=1"]), Ok(()));
     }
 }

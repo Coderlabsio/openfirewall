@@ -64,7 +64,7 @@ fn eval<'s>(
     }
     let head = RequestHead {
         peer: "127.0.0.1".parse().unwrap(),
-        proxied_client: None,
+        proxy: openfirewall_policy::ProxyOrigin::None,
         client_cert: false,
         method: Box::leak(Box::new(method.parse::<Method>().unwrap())),
         uri: Box::leak(Box::new(target.parse::<Uri>().unwrap())),

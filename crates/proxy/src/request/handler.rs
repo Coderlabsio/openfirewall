@@ -36,7 +36,7 @@ pub(crate) async fn handle(
     let summary = RequestSummary::of(&request);
     let verdict = runtime.snapshot.evaluate(&RequestHead {
         peer: conn.peer.ip(),
-        proxied_client: conn.proxied_client.map(|addr| addr.ip()),
+        proxy: conn.proxy,
         client_cert: conn.client_cert,
         method: request.method(),
         uri: request.uri(),

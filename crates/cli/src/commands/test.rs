@@ -8,7 +8,7 @@ use http::{HeaderMap, Method, Uri, Version};
 use openfirewall_config::Config;
 use openfirewall_config::values::HostPatternKind;
 use openfirewall_core::{Decision, Mode};
-use openfirewall_policy::{BodyHint, RequestHead, Snapshot, Verdict, compile};
+use openfirewall_policy::{BodyHint, ProxyOrigin, RequestHead, Snapshot, Verdict, compile};
 use openfirewall_responses::{RenderContext, RenderedResponse};
 
 /// Request id shown in rendered deny pages.
@@ -47,7 +47,7 @@ pub(crate) fn test(config_path: &Path, request: &TestRequest) -> anyhow::Result<
     let sni = (uri.scheme_str() == Some("https")).then(|| uri.host()).flatten();
     let verdict = snapshot.evaluate(&RequestHead {
         peer: request.peer,
-        proxied_client: None,
+        proxy: ProxyOrigin::None,
         client_cert: false,
         method: &method,
         uri: &uri,

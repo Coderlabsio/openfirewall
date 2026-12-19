@@ -5,6 +5,8 @@ use std::time::Duration;
 use std::sync::atomic::Ordering;
 
 use openfirewall_config::model::AlpnProtocol;
+use openfirewall_http::ProxyAddress;
+use openfirewall_policy::ProxyOrigin;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsAcceptor;
@@ -18,7 +20,8 @@ use crate::request::ConnInfo;
 use crate::runtime::SharedRuntime;
 
 /// Pause after a failed `accept` (e.g. out of file descriptors) before trying again.
-const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
+/// Shared with the admin listener.
+pub(super) const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 
 /// One bound socket and how to serve it.
 pub(crate) struct BoundSocket {
@@ -91,29 +94,19 @@ impl ConnectionTask {
             tracing::debug!(error = %error, "set_nodelay failed");
         }
         let handshake_timeout = ctx.shared.load().snapshot.limits.handshake_timeout.get();
-        let mut proxied_client = None;
-        if self.proxy_protocol {
-            if !ctx.shared.load().snapshot.client_ip.is_trusted(self.peer.ip()) {
-                tracing::warn!(listener = %self.name, peer = %self.peer, "PROXY protocol peer not in trusted_proxies; connection closed");
-                return;
+        let proxy = if self.proxy_protocol {
+            match read_proxy(&mut self.stream, self.peer, &self.name, &ctx, handshake_timeout).await {
+                Some(proxy) => proxy,
+                None => return,
             }
-            match tokio::time::timeout(handshake_timeout, read_proxy_header(&mut self.stream)).await {
-                Ok(Ok(client)) => proxied_client = client,
-                Ok(Err(error)) => {
-                    tracing::debug!(peer = %self.peer, error = %error, "bad PROXY protocol header");
-                    return;
-                }
-                Err(_) => {
-                    tracing::debug!(peer = %self.peer, "PROXY protocol header timed out");
-                    return;
-                }
-            }
-        }
+        } else {
+            ProxyOrigin::None
+        };
         let conn = |sni: Option<&str>, client_cert: bool| {
             Arc::new(ConnInfo {
                 listener: self.name.clone(),
                 peer: self.peer,
-                proxied_client,
+                proxy,
                 client_cert,
                 tls: sni.is_some(),
                 sni: sni.map(str::to_owned),
@@ -141,6 +134,39 @@ impl ConnectionTask {
             }
             Ok(Err(error)) => tracing::debug!(peer = %self.peer, error = %error, "TLS handshake failed"),
             Err(_) => tracing::debug!(peer = %self.peer, "TLS handshake timed out"),
+        }
+    }
+}
+
+/// Reads the PROXY header of a trusted balancer. `None`: the connection must be closed. A
+/// header without the client's address (`UNKNOWN`, `AF_UNSPEC`, `AF_UNIX`) counts as bad:
+/// the peer is the balancer, and the forwarding headers come from the client, so there is
+/// no address to trust.
+async fn read_proxy(
+    stream: &mut TcpStream,
+    peer: SocketAddr,
+    name: &str,
+    ctx: &AcceptContext,
+    timeout: Duration,
+) -> Option<ProxyOrigin> {
+    if !ctx.shared.load().snapshot.client_ip.is_trusted(peer.ip()) {
+        tracing::warn!(listener = %name, %peer, "PROXY protocol peer not in trusted_proxies; connection closed");
+        return None;
+    }
+    match tokio::time::timeout(timeout, read_proxy_header(stream)).await {
+        Ok(Ok(ProxyAddress::Client(client))) => Some(ProxyOrigin::Client(client.ip())),
+        Ok(Ok(ProxyAddress::Local)) => Some(ProxyOrigin::Balancer),
+        Ok(Ok(ProxyAddress::Unknown)) => {
+            tracing::debug!(%peer, "PROXY protocol header without a client address; connection closed");
+            None
+        }
+        Ok(Err(error)) => {
+            tracing::debug!(%peer, error = %error, "bad PROXY protocol header");
+            None
+        }
+        Err(_) => {
+            tracing::debug!(%peer, "PROXY protocol header timed out");
+            None
         }
     }
 }

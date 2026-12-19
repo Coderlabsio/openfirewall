@@ -77,3 +77,32 @@ async fn an_untrusted_peer_cannot_send_a_proxy_header() {
     assert_eq!(backend.hits(), 0);
     server.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn a_header_without_the_client_address_closes_the_connection() {
+    let backend = Backend::start("app").await;
+    let fixture = Fixture::new(&main(&backend, "127.0.0.0/8"));
+    let server = fixture.start().await;
+    let unknown = send_raw(addr(&server), &with_header(b"PROXY UNKNOWN\r\n")).await;
+    assert!(unknown.is_empty(), "{unknown}");
+    // v2 PROXY command, AF_UNSPEC, no address block.
+    let unspec = b"\r\n\r\n\0\r\nQUIT\n\x21\x00\x00\x00";
+    let reply = send_raw(addr(&server), &with_header(unspec)).await;
+    assert!(reply.is_empty(), "{reply}");
+    assert_eq!(backend.hits(), 0);
+    server.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn the_clients_forwarding_headers_are_not_trusted() {
+    let backend = Backend::start("app").await;
+    let fixture = Fixture::new(&main(&backend, "127.0.0.0/8"));
+    let server = fixture.start().await;
+    let request = b"PROXY TCP4 198.51.100.7 10.0.0.1 5000 80\r\nGET / HTTP/1.1\r\nHost: app.test\r\nX-Forwarded-Proto: https\r\nCF-Connecting-IP: 6.6.6.6\r\nConnection: close\r\n\r\n";
+    let reply = send_raw(addr(&server), request).await;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(reply.contains(r#""x-forwarded-proto":["http"]"#), "{reply}");
+    assert!(!reply.contains("6.6.6.6"), "{reply}");
+    assert!(!reply.contains("cf-connecting-ip"), "{reply}");
+    server.shutdown(Duration::from_secs(1)).await;
+}

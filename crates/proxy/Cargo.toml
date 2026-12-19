@@ -36,6 +36,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 rcgen.workspace = true
+# Paused time for the idle-body timer tests.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

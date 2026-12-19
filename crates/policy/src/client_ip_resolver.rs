@@ -91,9 +91,11 @@ impl ClientIpResolver {
             .or_else(|| hops.first().copied())
     }
 
-    /// Whether a peer is in `trusted_proxies`.
+    /// Whether a peer is in `trusted_proxies`. A dual-stack socket reports IPv4 peers as
+    /// `::ffff:a.b.c.d`, which an IPv4 range would otherwise miss.
     #[must_use]
     pub fn is_trusted(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
         self.trusted.iter().any(|net| net.contains(&ip))
     }
 }
@@ -225,5 +227,12 @@ mod tests {
             Err(Reason::IpDenied)
         );
         assert!(resolver.resolve(ip("2606:4700::1"), &HeaderMap::new()).is_ok());
+    }
+
+    #[test]
+    fn mapped_ipv4_peers_are_trusted() {
+        let resolver = resolver(vec![], OnUntrusted::Reject);
+        assert!(resolver.is_trusted(ip("::ffff:10.0.0.1")));
+        assert!(!resolver.is_trusted(ip("::ffff:8.8.8.8")));
     }
 }

@@ -11,6 +11,18 @@ pub const PROXY_V1_MAX: usize = 107;
 /// balancers send far less, and every input has a limit.
 pub const PROXY_V2_MAX_BODY: usize = 4096;
 
+/// What a well-formed PROXY header says about the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyAddress {
+    /// The client's address.
+    Client(SocketAddr),
+    /// v2 `LOCAL`: the balancer's own connection (a health check), with no client behind.
+    Local,
+    /// v1 `UNKNOWN`, or a v2 `PROXY` with an unspecified or Unix family: a client whose
+    /// address is not given.
+    Unknown,
+}
+
 /// Why a PROXY header was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ProxyHeaderError {
@@ -22,12 +34,11 @@ pub enum ProxyHeaderError {
     TooLong,
 }
 
-/// Parses a v1 line (`PROXY TCP4 192.0.2.1 198.51.100.1 51000 443\r\n`). `None` for
-/// `PROXY UNKNOWN`: the connection's own peer stands.
+/// Parses a v1 line (`PROXY TCP4 192.0.2.1 198.51.100.1 51000 443\r\n`).
 ///
 /// # Errors
-/// [`ProxyHeaderError::Malformed`] for anything else.
-pub fn parse_proxy_v1(line: &[u8]) -> Result<Option<SocketAddr>, ProxyHeaderError> {
+/// [`ProxyHeaderError::Malformed`] for anything but `TCP4`, `TCP6` or `UNKNOWN`.
+pub fn parse_proxy_v1(line: &[u8]) -> Result<ProxyAddress, ProxyHeaderError> {
     let bad = ProxyHeaderError::Malformed;
     if line.len() > PROXY_V1_MAX {
         return Err(bad);
@@ -40,7 +51,7 @@ pub fn parse_proxy_v1(line: &[u8]) -> Result<Option<SocketAddr>, ProxyHeaderErro
     }
     let family = fields.next().ok_or(bad)?;
     if family == "UNKNOWN" {
-        return Ok(None);
+        return Ok(ProxyAddress::Unknown);
     }
     let parts: Vec<&str> = fields.collect();
     let [source, _destination, port, _destination_port] = parts[..] else {
@@ -56,7 +67,7 @@ pub fn parse_proxy_v1(line: &[u8]) -> Result<Option<SocketAddr>, ProxyHeaderErro
         return Err(bad);
     }
     let port: u16 = port.parse().map_err(|_| bad)?;
-    Ok(Some(SocketAddr::new(ip, port)))
+    Ok(ProxyAddress::Client(SocketAddr::new(ip, port)))
 }
 
 /// Reads the fixed 16-byte v2 prefix: returns the length of the address block to read next.
@@ -74,17 +85,16 @@ pub fn proxy_v2_body_len(prefix: &[u8; 16]) -> Result<usize, ProxyHeaderError> {
     Ok(len)
 }
 
-/// The source address of a v2 header, from its prefix and address block. `None` for the
-/// `LOCAL` command (health checks from the balancer itself) and for unspecified or
-/// non-IP families.
+/// The source of a v2 header, from its prefix and address block.
 ///
 /// # Errors
-/// [`ProxyHeaderError::Malformed`] when the block is shorter than its family needs.
-pub fn parse_proxy_v2(prefix: &[u8; 16], body: &[u8]) -> Result<Option<SocketAddr>, ProxyHeaderError> {
+/// [`ProxyHeaderError::Malformed`] for a family the spec does not define (§2.2: the high
+/// nibble 0–3, the low one 0–2), or a block shorter than its family needs.
+pub fn parse_proxy_v2(prefix: &[u8; 16], body: &[u8]) -> Result<ProxyAddress, ProxyHeaderError> {
     let command = prefix[12] & 0x0f;
     // 0 is LOCAL: the balancer's own connection, with no client behind it.
     if command == 0 {
-        return Ok(None);
+        return Ok(ProxyAddress::Local);
     }
     let bad = ProxyHeaderError::Malformed;
     match prefix[13] {
@@ -92,7 +102,7 @@ pub fn parse_proxy_v2(prefix: &[u8; 16], body: &[u8]) -> Result<Option<SocketAdd
         0x11 | 0x12 => {
             let block: &[u8; 12] = body.get(..12).and_then(|b| b.try_into().ok()).ok_or(bad)?;
             let ip = Ipv4Addr::new(block[0], block[1], block[2], block[3]);
-            Ok(Some(SocketAddr::new(
+            Ok(ProxyAddress::Client(SocketAddr::new(
                 ip.into(),
                 u16::from_be_bytes([block[8], block[9]]),
             )))
@@ -103,9 +113,14 @@ pub fn parse_proxy_v2(prefix: &[u8; 16], body: &[u8]) -> Result<Option<SocketAdd
             let mut octets = [0u8; 16];
             octets.copy_from_slice(&block[..16]);
             let port = u16::from_be_bytes([block[32], block[33]]);
-            Ok(Some(SocketAddr::new(Ipv6Addr::from(octets).into(), port)))
+            Ok(ProxyAddress::Client(SocketAddr::new(
+                Ipv6Addr::from(octets).into(),
+                port,
+            )))
         }
-        _ => Ok(None),
+        // AF_UNSPEC, and AF_UNIX stream or datagram: no IP address to use.
+        0x00 | 0x31 | 0x32 => Ok(ProxyAddress::Unknown),
+        _ => Err(bad),
     }
 }
 
@@ -116,10 +131,10 @@ mod tests {
     #[test]
     fn v1() {
         let ok = parse_proxy_v1(b"PROXY TCP4 192.0.2.1 198.51.100.1 51000 443\r\n");
-        assert_eq!(ok, Ok(Some("192.0.2.1:51000".parse().unwrap())));
+        assert_eq!(ok, Ok(ProxyAddress::Client("192.0.2.1:51000".parse().unwrap())));
         let ok6 = parse_proxy_v1(b"PROXY TCP6 2001:db8::1 2001:db8::2 1 443\r\n");
-        assert_eq!(ok6, Ok(Some("[2001:db8::1]:1".parse().unwrap())));
-        assert_eq!(parse_proxy_v1(b"PROXY UNKNOWN\r\n"), Ok(None));
+        assert_eq!(ok6, Ok(ProxyAddress::Client("[2001:db8::1]:1".parse().unwrap())));
+        assert_eq!(parse_proxy_v1(b"PROXY UNKNOWN\r\n"), Ok(ProxyAddress::Unknown));
         for bad in [
             &b"PROXY TCP4 192.0.2.1 198.51.100.1 51000 443\n"[..],
             b"PROXY TCP4 2001:db8::1 198.51.100.1 1 443\r\n",
@@ -148,10 +163,21 @@ mod tests {
         let body = [192, 0, 2, 1, 10, 0, 0, 1, 0xc3, 0x50, 1, 187];
         assert_eq!(
             parse_proxy_v2(&p, &body),
-            Ok(Some("192.0.2.1:50000".parse().unwrap()))
+            Ok(ProxyAddress::Client("192.0.2.1:50000".parse().unwrap()))
         );
         assert_eq!(parse_proxy_v2(&p, &body[..8]), Err(ProxyHeaderError::Malformed));
-        assert_eq!(parse_proxy_v2(&prefix(0, 0x11, 12), &body), Ok(None));
+        assert_eq!(
+            parse_proxy_v2(&prefix(0, 0x11, 12), &body),
+            Ok(ProxyAddress::Local)
+        );
+        for family in [0x00, 0x31, 0x32] {
+            let unknown = parse_proxy_v2(&prefix(1, family, 12), &body);
+            assert_eq!(unknown, Ok(ProxyAddress::Unknown), "{family:#x}");
+        }
+        for family in [0x13, 0x41, 0x10, 0x20, 0x30, 0x01, 0x02] {
+            let bad = parse_proxy_v2(&prefix(1, family, 12), &body);
+            assert_eq!(bad, Err(ProxyHeaderError::Malformed), "{family:#x}");
+        }
         assert_eq!(
             proxy_v2_body_len(&prefix(1, 0x11, 5000)),
             Err(ProxyHeaderError::TooLong)

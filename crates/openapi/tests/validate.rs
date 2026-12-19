@@ -252,6 +252,11 @@ fn bodies() {
         form.entry.check_form(b"title=x&_method=DELETE", &["_method"]),
         Err(ParamUnknown)
     );
+    // PHP registers `.method` as `_method`.
+    assert_eq!(
+        form.entry.check_form(b"title=x&.method=DELETE", &["_method"]),
+        Err(ParamUnknown)
+    );
 }
 
 fn multipart(body: &str) -> Result<(), Reason> {
@@ -304,4 +309,11 @@ fn multipart_bodies() {
     assert_eq!(multipart(&traversal), Err(Reason::BodySchemaInvalid));
     let truncated = part("title", "", "hi");
     assert_eq!(multipart(&truncated), Err(Reason::BodySchemaInvalid));
+    let dotted = format!("{}{}--b--", part("title", "", "hi"), part(".method", "", "PUT"));
+    assert_eq!(multipart(&dotted), Err(Reason::ParamUnknown));
+    let single_quoted = "--b\nContent-Disposition: form-data; name='_method'\n\nPUT\n--b--";
+    assert_eq!(multipart(single_quoted), Err(Reason::ParamUnknown));
+    // PHP reads `title` here too, but `title x` for the strict parser: not the same field.
+    let spaced = "--b\nContent-Disposition: form-data; name=title x\n\nhi\n--b--";
+    assert_eq!(multipart(spaced), Err(Reason::ParamUnknown));
 }
